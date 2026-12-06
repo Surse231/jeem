@@ -11,6 +11,7 @@ mod import;
 mod lastfm;
 mod library;
 mod local;
+mod net;
 mod server;
 mod shell;
 mod social;
@@ -21,7 +22,6 @@ mod vibe;
 mod ytm;
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -50,6 +50,7 @@ pub struct Ctx {
     pub spotify: Mutex<spotify::Auth>,
     pub google: Mutex<google::Pending>,
     pub gsync: Mutex<google::Pending>,
+    pub allowed_files: Mutex<HashMap<String, PathBuf>>,
 }
 
 pub fn default_download_dir(ctx: &Ctx) -> PathBuf {
@@ -71,14 +72,14 @@ pub fn download_dir(ctx: &Ctx) -> PathBuf {
     dir
 }
 
+pub fn random_bytes(n: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; n];
+    getrandom::getrandom(&mut buf).expect("OS CSPRNG unavailable");
+    buf
+}
+
 fn random_token() -> String {
-    let mut out = String::new();
-    for _ in 0..4 {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-        out.push_str(&format!("{:016x}", h.finish()));
-    }
-    out
+    random_bytes(32).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -128,6 +129,7 @@ pub fn run() {
                 spotify: Mutex::new(spotify::Auth::default()),
                 google: Mutex::new(google::Pending::default()),
                 gsync: Mutex::new(google::Pending::default()),
+                allowed_files: Mutex::new(HashMap::new()),
             });
             app.manage(ctx.clone());
             tauri::async_runtime::spawn(server::serve(ctx.clone(), listener));

@@ -1,10 +1,32 @@
 // Replaces the Electron preload: window.electronAPI is backed by the Rust server (/__ipc/<command>).
 (() => {
   const J = window.__JEEM__ || {};
+  const token = J.token || '';
+  try { delete window.__JEEM__; } catch (_) {}
   const base = location.origin;
-  const headers = { 'Content-Type': 'application/json', 'X-Jeem-Token': J.token || '' };
+  const headers = { 'Content-Type': 'application/json', 'X-Jeem-Token': token };
   const listeners = {};
   let zoom = 1;
+
+  // Attach X-Jeem-Token automatically to same-origin /api/ requests without exposing the token on window.
+  if (token && typeof window.fetch === 'function' && !window.__jeemFetchPatched) {
+    const origFetch = window.fetch.bind(window);
+    window.__jeemFetchPatched = true;
+    window.fetch = function (input, init) {
+      try {
+        const raw = typeof input === 'string' ? input : (input && input.url) || '';
+        const parsed = new URL(raw, base);
+        if (parsed.origin === base && parsed.pathname.startsWith('/api/')) {
+          const opts = Object.assign({}, init || {});
+          const h = new Headers(opts.headers || (input && input.headers) || undefined);
+          h.set('X-Jeem-Token', token);
+          opts.headers = h;
+          return origFetch(input, opts);
+        }
+      } catch (_) {}
+      return origFetch(input, init);
+    };
+  }
 
   const call = (cmd, args) =>
     fetch(`${base}/__ipc/${cmd}`, { method: 'POST', headers, body: JSON.stringify({ args: args || [] }) })
@@ -25,7 +47,6 @@
   };
 
   const own = {
-    serverToken: J.token || '',
     isWindows: true,
     platform: 'win32',
     getServerPort: async () => Number(location.port),

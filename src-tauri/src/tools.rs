@@ -1,9 +1,10 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::Ctx;
 
@@ -12,10 +13,29 @@ use std::os::windows::process::CommandExt;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const YTDLP_URLS: [&str; 1] = ["https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"];
-const FFMPEG_URLS: [&str; 2] = [
-    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
-    "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip",
+struct ToolSource {
+    url: &'static str,
+    sha256_url: &'static str,
+    sha256_filename: Option<&'static str>,
+}
+
+const YTDLP_SOURCES: [ToolSource; 1] = [ToolSource {
+    url: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+    sha256_url: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS",
+    sha256_filename: Some("yt-dlp.exe"),
+}];
+
+const FFMPEG_SOURCES: [ToolSource; 2] = [
+    ToolSource {
+        url: "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+        sha256_url: "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256",
+        sha256_filename: None,
+    },
+    ToolSource {
+        url: "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip",
+        sha256_url: "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/checksums.sha256",
+        sha256_filename: Some("ffmpeg-master-latest-win64-gpl.zip"),
+    },
 ];
 
 #[derive(Default, Clone)]
@@ -69,11 +89,77 @@ fn set_state(ctx: &Ctx, f: impl FnOnce(&mut ToolState)) {
     f(&mut ctx.tool_state.lock().unwrap());
 }
 
-async fn download(ctx: &Ctx, urls: &[&str], dest: &Path, tool: &str) -> Result<(), String> {
+fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn parse_expected_sha256(text: &str, filename: Option<&str>) -> Option<String> {
+    let is_sha = |s: &str| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit());
+    match filename {
+        Some(target) => {
+            for line in text.lines() {
+                let mut parts = line.split_whitespace();
+                let Some(hash) = parts.next() else { continue };
+                let Some(name) = parts.next() else { continue };
+                let clean = name.trim_start_matches('*');
+                if is_sha(hash) && (clean.eq_ignore_ascii_case(target) || clean.ends_with(&format!("/{target}"))) {
+                    return Some(hash.to_ascii_lowercase());
+                }
+            }
+            None
+        }
+        None => text
+            .split_whitespace()
+            .find(|tok| is_sha(tok))
+            .map(|s| s.to_ascii_lowercase()),
+    }
+}
+
+async fn verify_sha256(ctx: &Ctx, dest: &Path, src: &ToolSource) -> Result<(), String> {
+    let resp = ctx
+        .client
+        .get(src.sha256_url)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("Checksum fetch failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Checksum fetch failed (HTTP {})", resp.status().as_u16()));
+    }
+    let body = resp.text().await.map_err(|e| format!("Checksum read failed: {e}"))?;
+    let expected = parse_expected_sha256(&body, src.sha256_filename)
+        .ok_or_else(|| "Could not parse expected SHA-256 checksum".to_string())?;
+    let path = dest.to_path_buf();
+    let actual = tauri::async_runtime::spawn_blocking(move || sha256_file_hex(&path))
+        .await
+        .map_err(|e| e.to_string())??;
+    if actual != expected {
+        return Err("Downloaded binary failed SHA-256 integrity verification".into());
+    }
+    Ok(())
+}
+
+async fn download(ctx: &Ctx, sources: &[ToolSource], dest: &Path, tool: &str) -> Result<(), String> {
     let mut last_err = String::from("No download source");
-    for url in urls {
-        match download_one(ctx, url, dest, tool).await {
-            Ok(()) => return Ok(()),
+    for src in sources {
+        match download_one(ctx, src.url, dest, tool).await {
+            Ok(()) => match verify_sha256(ctx, dest, src).await {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    let _ = std::fs::remove_file(dest);
+                    last_err = e;
+                }
+            },
             Err(e) => last_err = e,
         }
     }
@@ -173,7 +259,7 @@ async fn install_inner(ctx: &Arc<Ctx>) -> Result<(), String> {
             s.percent = 0;
         });
         let part = dir.join("yt-dlp.exe.part");
-        if let Err(e) = download(ctx, &YTDLP_URLS, &part, "yt-dlp").await {
+        if let Err(e) = download(ctx, &YTDLP_SOURCES, &part, "yt-dlp").await {
             let _ = std::fs::remove_file(&part);
             return Err(format!("yt-dlp: {e}"));
         }
@@ -186,7 +272,7 @@ async fn install_inner(ctx: &Arc<Ctx>) -> Result<(), String> {
             s.percent = 0;
         });
         let zip = dir.join("ffmpeg.zip.part");
-        if let Err(e) = download(ctx, &FFMPEG_URLS, &zip, "ffmpeg").await {
+        if let Err(e) = download(ctx, &FFMPEG_SOURCES, &zip, "ffmpeg").await {
             let _ = std::fs::remove_file(&zip);
             return Err(format!("ffmpeg: {e}"));
         }

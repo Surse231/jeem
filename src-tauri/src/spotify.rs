@@ -1,7 +1,6 @@
 // Spotify account (OAuth with PKCE, using YOUR Spotify app's client id): library import and full playlists.
 // Redirect URI to register in the Spotify dashboard: http://127.0.0.1:38472/api/spotify-callback
 use std::collections::HashMap;
-use std::hash::{BuildHasher, Hasher};
 use std::time::Duration;
 
 use base64::Engine;
@@ -29,14 +28,7 @@ fn now_ms() -> u64 {
 }
 
 fn random_bytes(n: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(n + 8);
-    while out.len() < n {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-        out.extend_from_slice(&h.finish().to_le_bytes());
-    }
-    out.truncate(n);
-    out
+    crate::random_bytes(n)
 }
 
 pub fn redirect_uri(ctx: &Ctx) -> String {

@@ -1962,6 +1962,7 @@ version = "0.6.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "getrandom 0.2.17",
  "md5",
  "reqwest",
  "serde",

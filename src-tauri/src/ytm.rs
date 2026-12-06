@@ -179,7 +179,7 @@ pub async fn ytdlp_search(ctx: &Arc<Ctx>, prefix: &str, query: &str, n: usize, p
     let platform = platform.to_string();
     tauri::async_runtime::spawn_blocking(move || -> Vec<Value> {
         let mut cmd = tools::command(tools::tool_path(&ctx, "yt-dlp"));
-        cmd.args(["--flat-playlist", "-J", "--no-warnings"]).arg(&target);
+        cmd.args(["--flat-playlist", "-J", "--no-warnings", "--"]).arg(&target);
         let Ok(out) = tools::run_cmd(cmd) else { return Vec::new() };
         let Ok(json) = serde_json::from_str::<Value>(&out) else { return Vec::new() };
         let entries = json.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -338,7 +338,7 @@ async fn yt_flat_json(ctx: &Arc<Ctx>, args: Vec<String>, target: String) -> Opti
     let ctx = ctx.clone();
     tauri::async_runtime::spawn_blocking(move || -> Option<Value> {
         let mut cmd = tools::command(tools::tool_path(&ctx, "yt-dlp"));
-        cmd.args(["--flat-playlist", "-J", "--no-warnings"]).args(args).arg(&target);
+        cmd.args(["--flat-playlist", "-J", "--no-warnings"]).args(args).arg("--").arg(&target);
         let out = tools::run_cmd(cmd).ok()?;
         serde_json::from_str::<Value>(&out).ok()
     })
@@ -1062,9 +1062,15 @@ fn cached_stream(ctx: &Ctx, page_url: &str) -> Option<String> {
 
 // Resolves several YouTube pages with ONE yt-dlp start (starting the tool costs more than a page).
 async fn resolve_batch(ctx: &Arc<Ctx>, pages: Vec<String>) {
+    let mut safe_pages = Vec::new();
+    for p in pages {
+        if crate::net::validate_public_http_url(&p).await.is_ok() {
+            safe_pages.push(p);
+        }
+    }
     let todo: Vec<String> = {
         let mut busy = ctx.resolving.lock().unwrap();
-        pages.into_iter().filter(|p| cached_stream(ctx, p).is_none() && busy.insert(p.clone())).collect()
+        safe_pages.into_iter().filter(|p| cached_stream(ctx, p).is_none() && busy.insert(p.clone())).collect()
     };
     if todo.is_empty() {
         return;
@@ -1072,7 +1078,7 @@ async fn resolve_batch(ctx: &Arc<Ctx>, pages: Vec<String>) {
     let (ctx2, urls) = (ctx.clone(), todo.clone());
     let out = tauri::async_runtime::spawn_blocking(move || -> String {
         let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
-        cmd.args(["-q", "--no-warnings", "--no-playlist", "--ignore-errors", "-f", "bestaudio[ext=m4a]/bestaudio", "--print", "%(id)s|%(url)s"]);
+        cmd.args(["-q", "--no-warnings", "--no-playlist", "--ignore-errors", "-f", "bestaudio[ext=m4a]/bestaudio", "--print", "%(id)s|%(url)s", "--"]);
         cmd.args(&urls);
         // One broken page makes the tool exit with an error although the others were printed: keep what it printed.
         cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
@@ -1125,6 +1131,8 @@ pub async fn prefetch(ctx: Arc<Ctx>, tracks: Vec<Value>) {
 }
 
 pub async fn resolve_direct(ctx: &Arc<Ctx>, page_url: &str) -> Result<String, String> {
+    let validated = crate::net::validate_public_http_url(page_url).await?.to_string();
+    let page_url = validated.as_str();
     if let Some(u) = cached_stream(ctx, page_url) {
         return Ok(u);
     }
@@ -1142,7 +1150,7 @@ pub async fn resolve_direct(ctx: &Arc<Ctx>, page_url: &str) -> Result<String, St
     let url = page_url.to_string();
     let direct = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
         let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
-        cmd.args(["-q", "--no-warnings", "--no-playlist", "-f", "bestaudio[ext=m4a]/bestaudio", "-g"]).arg(&url);
+        cmd.args(["-q", "--no-warnings", "--no-playlist", "-f", "bestaudio[ext=m4a]/bestaudio", "-g", "--"]).arg(&url);
         let out = tools::run_cmd(cmd)?;
         out.lines()
             .map(str::trim)
@@ -1605,6 +1613,10 @@ pub async fn top_moment(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str) -> Val
     let Ok(page) = page_url_for(ctx, id, url, query).await else {
         return json!({ "success": false });
     };
+    let Ok(valid_page) = crate::net::validate_host_url(&page, &["youtube.com", "youtu.be"]) else {
+        return json!({ "success": true, "time": null });
+    };
+    let page = valid_page.to_string();
     if !page.contains("youtube.com/watch") {
         return json!({ "success": true, "time": null });
     }
@@ -1615,7 +1627,7 @@ pub async fn top_moment(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str) -> Val
     let ctx2 = ctx.clone();
     let info = tauri::async_runtime::spawn_blocking(move || -> Option<Value> {
         let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
-        cmd.args(["-J", "--no-warnings", "--no-playlist", "--skip-download"]).arg(&page);
+        cmd.args(["-J", "--no-warnings", "--no-playlist", "--skip-download", "--"]).arg(&page);
         serde_json::from_str::<Value>(&tools::run_cmd(cmd).ok()?).ok()
     })
     .await

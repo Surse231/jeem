@@ -146,10 +146,14 @@ pub async fn vk_import(ctx: &Arc<Ctx>, url: &str, text: &str, name: &str) -> Rep
     if url.is_empty() {
         return fail(400, "Neither url nor text was provided");
     }
+    let Ok(parsed_url) = crate::net::validate_host_url(url, &["vk.com", "vk.ru", "vkvideo.ru"]) else {
+        return fail(400, "Invalid VK URL");
+    };
+    let url_str = parsed_url.to_string();
     let mut raw: Vec<(String, String, u64)> = Vec::new();
     let mut cover = String::new();
     let mut seen = std::collections::HashSet::new();
-    if let Ok(r) = ctx.client.get(url).header("Accept-Language", "ru,en;q=0.8").timeout(Duration::from_secs(10)).send().await {
+    if let Ok(r) = ctx.client.get(parsed_url).header("Accept-Language", "ru,en;q=0.8").timeout(Duration::from_secs(10)).send().await {
         let html = r.text().await.unwrap_or_default();
         if let Some(a) = html.find("<title>") {
             if let Some(b) = html[a..].find("</title>") {
@@ -187,10 +191,10 @@ pub async fn vk_import(ctx: &Arc<Ctx>, url: &str, text: &str, name: &str) -> Rep
     }
     if raw.is_empty() {
         let ctx2 = ctx.clone();
-        let target = url.to_string();
+        let target = url_str.clone();
         let data = tauri::async_runtime::spawn_blocking(move || -> Option<Value> {
             let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
-            cmd.args(["--flat-playlist", "--dump-single-json", "--no-warnings"]).arg(&target);
+            cmd.args(["--flat-playlist", "--dump-single-json", "--no-warnings", "--"]).arg(&target);
             serde_json::from_str(&tools::run_cmd(cmd).ok()?).ok()
         })
         .await
@@ -222,14 +226,14 @@ pub async fn vk_import(ctx: &Arc<Ctx>, url: &str, text: &str, name: &str) -> Rep
 }
 
 pub async fn tiktok_import(ctx: &Arc<Ctx>, url: &str) -> Reply {
-    let url = url.trim().to_string();
-    if url.is_empty() {
-        return fail(400, "Missing TikTok URL");
-    }
+    let Ok(parsed) = crate::net::validate_host_url(url, &["tiktok.com"]) else {
+        return fail(400, "Invalid TikTok URL");
+    };
+    let url = parsed.to_string();
     let ctx2 = ctx.clone();
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
         let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
-        cmd.args(["--no-playlist", "--dump-single-json", "--no-warnings"]).arg(&url);
+        cmd.args(["--no-playlist", "--dump-single-json", "--no-warnings", "--"]).arg(&url);
         let info: Value = serde_json::from_str(&tools::run_cmd(cmd)?).map_err(|e| e.to_string())?;
         let s = |k: &str| info.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let raw_id = if s("id").is_empty() { "x".to_string() } else { s("id") };
@@ -237,7 +241,7 @@ pub async fn tiktok_import(ctx: &Arc<Ctx>, url: &str) -> Reply {
         if cache::file_for(&ctx2, &tid).is_none() {
             let out = cache::dir(&ctx2).join(format!("{tid}.%(ext)s"));
             let mut dl = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
-            dl.args(["-q", "--no-warnings", "--no-playlist", "-x", "--audio-format", "mp3"]).arg("--ffmpeg-location").arg(&ctx2.tools_dir).arg("-o").arg(out).arg(&url);
+            dl.args(["-q", "--no-warnings", "--no-playlist", "-x", "--audio-format", "mp3"]).arg("--ffmpeg-location").arg(&ctx2.tools_dir).arg("-o").arg(out).arg("--").arg(&url);
             tools::run_cmd(dl)?;
         }
         let strip_tags_hash = |t: &str| t.split_whitespace().filter(|w| !w.starts_with('#')).collect::<Vec<_>>().join(" ");

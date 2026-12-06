@@ -24,15 +24,7 @@ fn now_ms() -> u64 {
 }
 
 fn random_b64(n: usize) -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut bytes = Vec::new();
-    while bytes.len() < n {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-        bytes.extend_from_slice(&h.finish().to_le_bytes());
-    }
-    bytes.truncate(n);
-    URL_SAFE_NO_PAD.encode(bytes)
+    URL_SAFE_NO_PAD.encode(crate::random_bytes(n))
 }
 
 fn client(ctx: &Ctx) -> Option<(String, String)> {
@@ -134,8 +126,14 @@ pub async fn login(ctx: &Ctx) -> Value {
 pub async fn callback(ctx: &Ctx, q: &HashMap<String, String>) -> (u16, String) {
     let page = |m: &str| format!("<!doctype html><meta charset=\"utf-8\"><title>Jeem</title><body style=\"font-family:sans-serif;background:#111;color:#eee;display:flex;align-items:center;justify-content:center;height:100vh\"><p>{m}</p>");
     let (state, verifier) = {
-        let p = ctx.gsync.lock().unwrap();
-        (p.state.clone(), p.verifier.clone())
+        let mut p = ctx.gsync.lock().unwrap();
+        let s = p.state.clone();
+        let v = p.verifier.clone();
+        if !s.is_empty() && q.get("state") == Some(&s) {
+            p.state.clear();
+            p.verifier.clear();
+        }
+        (s, v)
     };
     if state.is_empty() || q.get("state") != Some(&state) {
         return (400, page("Authorization could not be verified. Return to Jeem and try again."));
