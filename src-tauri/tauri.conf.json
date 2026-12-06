@@ -7,10 +7,10 @@
     "frontendDist": "../web"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [],
     "security": {
-      "csp": null
+      "csp": "default-src 'self' http://127.0.0.1:* blob: data:; script-src 'self' http://127.0.0.1:* 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' http://127.0.0.1:* 'unsafe-inline'; img-src 'self' http://127.0.0.1:* https: data: blob:; media-src 'self' http://127.0.0.1:* https: blob: data:; connect-src 'self' http://127.0.0.1:* https:; font-src 'self' http://127.0.0.1:* https: data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
     }
   },
   "bundle": {

@@ -9,12 +9,20 @@ use crate::{Ctx, tools, ytm};
 
 const AUDIO_EXTS: [&str; 8] = ["mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma"];
 
+pub fn register_file(ctx: &Ctx, path: &Path) -> String {
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let id = hash_hex(&canon.to_string_lossy());
+    ctx.allowed_files.lock().unwrap().insert(id.clone(), canon);
+    id
+}
+
 pub fn file_url(ctx: &Ctx, path: &Path) -> String {
+    let id = register_file(ctx, path);
     format!(
-        "http://127.0.0.1:{}/__file?t={}&p={}",
+        "http://127.0.0.1:{}/__file?t={}&id={}",
         ctx.port,
         ctx.token,
-        ytm::urlencode(&path.to_string_lossy())
+        ytm::urlencode(&id)
     )
 }
 
@@ -43,8 +51,14 @@ fn parse_duration(stderr: &str) -> f64 {
     t.split(':').fold(0.0, |acc, p| acc * 60.0 + p.parse::<f64>().unwrap_or(0.0))
 }
 
+fn is_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| AUDIO_EXTS.contains(&e.to_lowercase().as_str()))
+}
+
 fn metadata(ctx: &Arc<Ctx>, path: &Path) -> Option<Value> {
-    if !path.is_file() {
+    if !path.is_file() || !is_audio_file(path) {
         return None;
     }
     let covers = ctx.data_dir.join("local-covers");
@@ -152,19 +166,36 @@ fn mime_for(path: &Path) -> &'static str {
     }
 }
 
-// Serves a local file (audio or cover) with Range support; protected by the per-run token.
+// Serves an explicitly registered local file (audio, cover, or picked media) with Range support.
 pub async fn serve_file(
     ctx: &Ctx,
     q: &std::collections::HashMap<String, String>,
     headers: &axum::http::HeaderMap,
 ) -> axum::response::Response {
     use axum::body::Body;
-    use axum::http::header;
     let fail = |code: u16| axum::response::Response::builder().status(code).body(Body::empty()).unwrap();
-    if q.get("t").map(String::as_str) != Some(ctx.token.as_str()) {
+    let token_ok = q.get("t").map(String::as_str) == Some(ctx.token.as_str())
+        || crate::server::has_session_cookie(ctx, headers);
+    if !token_ok {
         return fail(403);
     }
-    let path = PathBuf::from(q.get("p").cloned().unwrap_or_default());
+    let Some(id) = q.get("id").filter(|s| !s.is_empty()) else {
+        return fail(403);
+    };
+    let Some(path) = ctx.allowed_files.lock().unwrap().get(id).cloned() else {
+        return fail(403);
+    };
+    serve_trusted_file(path, headers).await
+}
+
+// Serves a backend-resolved file path (cache, imported library, or registered local file) with Range support.
+pub async fn serve_trusted_file(
+    path: PathBuf,
+    headers: &axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::body::Body;
+    use axum::http::header;
+    let fail = |code: u16| axum::response::Response::builder().status(code).body(Body::empty()).unwrap();
     let range = headers.get(header::RANGE).and_then(|h| h.to_str().ok()).map(String::from);
     let ranged = range.is_some();
     let path2 = path.clone();

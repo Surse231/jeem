@@ -39,8 +39,8 @@ fn script_json(body: &str, id: &str) -> Option<Value> {
 
 pub async fn playlist_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     let mut input = input.trim().to_string();
-    if ["on.soundcloud.com", "soundcloud.app.goo.gl", "link.deezer.com"].iter().any(|h| input.contains(h)) {
-        if let Ok(r) = ctx.client.get(&input).send().await {
+    if let Ok(short_url) = crate::net::validate_host_url(&input, &["on.soundcloud.com", "soundcloud.app.goo.gl", "link.deezer.com"]) {
+        if let Ok(r) = ctx.client.get(short_url).send().await {
             input = r.url().to_string();
         }
     }
@@ -68,7 +68,7 @@ pub async fn playlist_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     let target = input.clone();
     let data = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
         let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
-        cmd.args(["--flat-playlist", "-J", "--no-warnings"]).arg(&target);
+        cmd.args(["--flat-playlist", "-J", "--no-warnings", "--"]).arg(&target);
         let out = tools::run_cmd(cmd)?;
         serde_json::from_str::<Value>(&out).map_err(|e| e.to_string())
     })
@@ -374,10 +374,13 @@ pub async fn apple_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
             }
         }
     }
-    if !input.contains("music.apple.com") || !input.contains("pl.") {
+    let Ok(apple_url) = crate::net::validate_host_url(input, &["music.apple.com"]) else {
+        return err(400, "invalid", "Invalid Apple Music playlist URL");
+    };
+    if !apple_url.path().contains("pl.") {
         return err(400, "invalid", "Invalid Apple Music playlist URL");
     }
-    let resp = ctx.client.get(input).header("Accept-Language", "en-US,en;q=0.9").timeout(Duration::from_secs(15)).send().await;
+    let resp = ctx.client.get(apple_url).header("Accept-Language", "en-US,en;q=0.9").timeout(Duration::from_secs(15)).send().await;
     let Ok(resp) = resp else { return err(504, "network", "network") };
     match resp.status().as_u16() {
         404 => return err(404, "not_found", "not_found"),

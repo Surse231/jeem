@@ -16,14 +16,28 @@ fn sanitize(name: &str) -> String {
     if cleaned.is_empty() { "track".into() } else { cleaned }
 }
 
-fn out_dir(ctx: &Ctx, q: &HashMap<String, String>) -> PathBuf {
-    if let Some(d) = q.get("customDir").filter(|d| !d.is_empty()) {
-        let p = PathBuf::from(d);
-        if std::fs::create_dir_all(&p).is_ok() {
-            return p;
-        }
-    }
+fn out_dir(ctx: &Ctx) -> PathBuf {
     crate::download_dir(ctx)
+}
+
+fn valid_quality(q: &HashMap<String, String>) -> Option<&'static str> {
+    match q.get("quality").map(String::as_str) {
+        Some("0") => Some("0"),
+        Some("1") => Some("1"),
+        Some("2") => Some("2"),
+        Some("3") => Some("3"),
+        Some("4") => Some("4"),
+        Some("5") => Some("5"),
+        Some("6") => Some("6"),
+        Some("7") => Some("7"),
+        Some("8") => Some("8"),
+        Some("9") => Some("9"),
+        Some("128K") | Some("128k") => Some("128K"),
+        Some("192K") | Some("192k") => Some("192K"),
+        Some("256K") | Some("256k") => Some("256K"),
+        Some("320K") | Some("320k") => Some("320K"),
+        _ => None,
+    }
 }
 
 fn valid_ext(q: &HashMap<String, String>) -> String {
@@ -41,11 +55,9 @@ fn bitrate(q: &HashMap<String, String>) -> &'static str {
 }
 
 async fn fetch_cover(ctx: &Ctx, url: &str, dir: &std::path::Path) -> Option<PathBuf> {
-    if !url.starts_with("http") {
-        return None;
-    }
-    let bytes = ctx.client.get(url).send().await.ok()?.bytes().await.ok()?;
-    if bytes.len() < 500 {
+    let parsed = crate::net::validate_public_http_url(url).await.ok()?;
+    let bytes = ctx.client.get(parsed).send().await.ok()?.bytes().await.ok()?;
+    if bytes.len() < 500 || bytes.len() > 15 * 1024 * 1024 {
         return None;
     }
     let path = dir.join(format!("cover_{}.jpg", std::process::id()));
@@ -64,25 +76,32 @@ pub async fn download(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value {
             None => return json!({ "success": false, "error": "could not find the track" }),
         }
     }
-    let dir = out_dir(ctx, q);
+    let validated = match crate::net::validate_public_http_url(&url).await {
+        Ok(u) => u.to_string(),
+        Err(e) => return json!({ "success": false, "error": e }),
+    };
+    let dir = out_dir(ctx);
     let ext = valid_ext(q);
     let base = if artist.is_empty() { sanitize(&title) } else { format!("{} - {}", sanitize(&artist), sanitize(&title)) };
-    let template = dir.join(format!("{base}.%(ext)s"));
+    let escaped_base = base.replace('%', "%%");
+    let template = dir.join(format!("{escaped_base}.%(ext)s"));
     let with_cover = ["mp3", "m4a", "flac"].contains(&ext.as_str());
     let ctx2 = ctx.clone();
-    let quality = get("quality");
+    let quality = valid_quality(q);
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
         let run = |cover: bool| {
             let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
             cmd.args(["-q", "--no-warnings", "--no-playlist", "-x", "--audio-format", &ext, "--embed-metadata"]);
-            if ext == "mp3" && !quality.is_empty() {
-                cmd.args(["--audio-quality", &quality]);
+            if ext == "mp3" {
+                if let Some(qv) = quality {
+                    cmd.args(["--audio-quality", qv]);
+                }
             }
             if cover {
                 cmd.args(["--embed-thumbnail", "--convert-thumbnails", "jpg"]);
             }
             cmd.arg("--ffmpeg-location").arg(&ctx2.tools_dir);
-            cmd.arg("-o").arg(&template).args(["--print", "after_move:filepath"]).arg(&url);
+            cmd.arg("-o").arg(&template).args(["--print", "after_move:filepath", "--"]).arg(&validated);
             tools::run_cmd(cmd)
         };
         let out = if with_cover { run(true).or_else(|_| run(false))? } else { run(false)? };
@@ -108,7 +127,7 @@ pub async fn encode(ctx: &Arc<Ctx>, q: &HashMap<String, String>, wav: Vec<u8>) -
     let get = |k: &str, d: &str| q.get(k).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| d.to_string());
     let (title, artist) = (get("title", "untitled"), get("artist", "unknown artist"));
     let ext = valid_ext(q);
-    let dir = out_dir(ctx, q);
+    let dir = out_dir(ctx);
     let tmp = dir.join(".tmp");
     let _ = std::fs::create_dir_all(&tmp);
     let wav_path = tmp.join(format!("render_{}.wav", std::process::id()));

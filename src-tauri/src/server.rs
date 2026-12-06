@@ -44,12 +44,71 @@ fn fail(status: u16, msg: &str) -> Response {
     json_response(status, json!({ "success": false, "error": msg }))
 }
 
-fn with_cors(mut resp: Response) -> Response {
+fn token_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_oauth_callback(path: &str) -> bool {
+    matches!(path, "/api/google-callback" | "/api/gsync-callback" | "/api/spotify-callback")
+}
+
+fn valid_host(ctx: &Ctx, parts: &Parts) -> bool {
+    let Some(host) = parts.headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return true;
+    };
+    let h = host.trim().to_ascii_lowercase();
+    h == format!("127.0.0.1:{}", ctx.port) || h == format!("localhost:{}", ctx.port)
+}
+
+fn valid_origin(ctx: &Ctx, parts: &Parts) -> bool {
+    let expected = format!("http://127.0.0.1:{}", ctx.port);
+    if let Some(origin) = parts.headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) {
+        if !origin.trim().eq_ignore_ascii_case(&expected) {
+            return false;
+        }
+    }
+    if let Some(sfs) = parts.headers.get("sec-fetch-site").and_then(|h| h.to_str().ok()) {
+        if sfs.trim().eq_ignore_ascii_case("cross-site") {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn has_session_cookie(ctx: &Ctx, headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .any(|(k, v)| k.trim() == "jeem_session" && token_eq(v.trim(), &ctx.token))
+}
+
+fn has_header_token(ctx: &Ctx, parts: &Parts) -> bool {
+    parts
+        .headers
+        .get("x-jeem-token")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|t| token_eq(t, &ctx.token))
+}
+
+fn has_api_auth(ctx: &Ctx, parts: &Parts) -> bool {
+    has_header_token(ctx, parts) || has_session_cookie(ctx, &parts.headers)
+}
+
+fn with_security_headers(mut resp: Response) -> Response {
     let h = resp.headers_mut();
-    h.insert("Access-Control-Allow-Origin", HeaderValue::from_static("*"));
-    h.insert("Access-Control-Allow-Headers", HeaderValue::from_static("*"));
-    h.insert("Access-Control-Allow-Methods", HeaderValue::from_static("GET, POST, OPTIONS"));
-    h.insert("Access-Control-Expose-Headers", HeaderValue::from_static("Content-Range, Content-Length, Accept-Ranges"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     resp
 }
 
@@ -61,30 +120,39 @@ fn parse_query(q: &str) -> HashMap<String, String> {
 
 async fn handle(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    if parts.method == Method::OPTIONS {
-        return with_cors(Response::builder().status(204).body(Body::empty()).unwrap());
+    if !valid_host(&ctx, &parts) {
+        return with_security_headers(fail(403, "forbidden host"));
     }
     let path = parts.uri.path().to_string();
+    let oauth_cb = is_oauth_callback(&path);
+    if !oauth_cb && !valid_origin(&ctx, &parts) {
+        return with_security_headers(fail(403, "forbidden origin"));
+    }
+    if parts.method == Method::OPTIONS {
+        return with_security_headers(Response::builder().status(204).body(Body::empty()).unwrap());
+    }
     let query = parse_query(parts.uri.query().unwrap_or(""));
     let resp = if path == "/__file" {
         local::serve_file(&ctx, &query, &parts.headers).await
     } else if let Some(cmd) = path.strip_prefix("/__ipc/") {
-        // the whole saved state of the app travels in one request, so the limit is generous (and a refusal is never silent)
-        let bytes = match axum::body::to_bytes(body, 1024 * 1024 * 1024).await {
+        let bytes = match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
             Ok(b) => b,
             Err(e) => {
                 log_line(&ctx, &format!("request to {cmd} refused: {e}"));
-                return with_cors(fail(413, "request too large"));
+                return with_security_headers(fail(413, "request too large"));
             }
         };
         ipc(&ctx, &parts, bytes, cmd).await
     } else if path.starts_with("/api/") {
+        if !oauth_cb && !has_api_auth(&ctx, &parts) {
+            return with_security_headers(fail(403, "forbidden"));
+        }
         let bytes = axum::body::to_bytes(body, 64 * 1024 * 1024).await.unwrap_or_default();
         api(&ctx, &parts, &query, bytes, &path).await
     } else {
         static_file(&ctx, &path)
     };
-    with_cors(resp)
+    with_security_headers(resp)
 }
 
 fn static_file(ctx: &Ctx, path: &str) -> Response {
@@ -95,7 +163,8 @@ fn static_file(ctx: &Ctx, path: &str) -> Response {
         return Response::builder().status(404).body(Body::from("not found")).unwrap();
     };
     let mut bytes = asset.bytes;
-    if asset.mime_type.starts_with("text/html") {
+    let is_html = asset.mime_type.starts_with("text/html");
+    if is_html {
         let html = String::from_utf8_lossy(&bytes).to_string();
         let inject = format!(
             "<head><script>window.__JEEM__={{\"token\":\"{}\"}}</script><script src=\"/src/renderer/jeem-shim.js\"></script>",
@@ -103,11 +172,27 @@ fn static_file(ctx: &Ctx, path: &str) -> Response {
         );
         bytes = html.replacen("<head>", &inject, 1).into_bytes();
     }
-    Response::builder()
+    let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, asset.mime_type)
-        .header(header::CACHE_CONTROL, "no-cache")
-        .body(Body::from(bytes))
-        .unwrap()
+        .header(header::CACHE_CONTROL, "no-cache");
+    if is_html {
+        let origin = format!("http://127.0.0.1:{}", ctx.port);
+        let csp = format!(
+            "default-src 'self' {origin} blob: data:; \
+             script-src 'self' {origin} 'unsafe-inline' 'unsafe-eval' blob:; \
+             style-src 'self' {origin} 'unsafe-inline'; \
+             img-src 'self' {origin} https: data: blob:; \
+             media-src 'self' {origin} https: blob: data:; \
+             connect-src 'self' {origin} https:; \
+             font-src 'self' {origin} https: data:; \
+             worker-src 'self' blob:; \
+             object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+        );
+        builder = builder
+            .header(header::SET_COOKIE, format!("jeem_session={}; HttpOnly; SameSite=Strict; Path=/", ctx.token))
+            .header(header::CONTENT_SECURITY_POLICY, csp);
+    }
+    builder.body(Body::from(bytes)).unwrap()
 }
 
 async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: Bytes, path: &str) -> Response {
@@ -235,12 +320,7 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
         "/api/library-update" => ok(library::update(ctx, &serde_json::from_slice(&body).unwrap_or(Value::Null))),
         "/api/library-remove" => ok(library::remove(ctx, &serde_json::from_slice(&body).unwrap_or(Value::Null), &get("id"))),
         "/api/library-file" => match library::file_path(ctx, &get("id")) {
-            Some(path) => {
-                let mut q2 = HashMap::new();
-                q2.insert("t".to_string(), ctx.token.clone());
-                q2.insert("p".to_string(), path.to_string_lossy().to_string());
-                local::serve_file(ctx, &q2, &parts.headers).await
-            }
+            Some(path) => local::serve_trusted_file(path, &parts.headers).await,
             None => fail(404, "not found"),
         },
         "/api/track-cover" => ok(extras::track_cover(ctx, &get("artist"), &get("title")).await),
@@ -265,12 +345,7 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
             None => ok(json!({ "cached": false, "streamUrl": null })),
         },
         "/api/local-track" => match crate::cache::find(ctx, &get("id")) {
-            Some((_, path)) => {
-                let mut q2 = HashMap::new();
-                q2.insert("t".to_string(), ctx.token.clone());
-                q2.insert("p".to_string(), path.to_string_lossy().to_string());
-                local::serve_file(ctx, &q2, &parts.headers).await
-            }
+            Some((_, path)) => local::serve_trusted_file(path, &parts.headers).await,
             None => fail(404, "not cached"),
         },
         "/api/offline-library" => ok(crate::cache::library(ctx, get("podcasts") == "1")),
@@ -418,9 +493,9 @@ async fn podcast_download(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value 
 }
 
 async fn audio_proxy(ctx: &Arc<Ctx>, parts: &Parts, target: &str) -> Response {
-    if !target.starts_with("http") {
+    let Ok(url) = crate::net::validate_public_http_url(target).await else {
         return fail(400, "bad url");
-    }
+    };
     // Range requests are capped so playback starts quickly and seeking stays cheap.
     let (start, end) = parts
         .headers
@@ -437,7 +512,7 @@ async fn audio_proxy(ctx: &Arc<Ctx>, parts: &Parts, target: &str) -> Response {
     let last = end.map_or(start + CHUNK - 1, |e| e.min(start + CHUNK - 1));
     let resp = ctx
         .client
-        .get(target)
+        .get(url)
         .header("User-Agent", ytm::UA)
         .header("Range", format!("bytes={start}-{last}"))
         .send()
@@ -454,9 +529,9 @@ async fn audio_proxy(ctx: &Arc<Ctx>, parts: &Parts, target: &str) -> Response {
 }
 
 async fn image_proxy(ctx: &Arc<Ctx>, target: &str) -> Response {
-    if !target.starts_with("http") {
+    let Ok(url) = crate::net::validate_public_http_url(target).await else {
         return Response::builder().status(400).body(Body::empty()).unwrap();
-    }
+    };
     let dir = ctx.data_dir.join("thumbnails");
     let _ = std::fs::create_dir_all(&dir);
     let key = {
@@ -468,13 +543,11 @@ async fn image_proxy(ctx: &Arc<Ctx>, target: &str) -> Response {
     let cache = dir.join(format!("proxy-{key}.img"));
     let mut bytes = std::fs::read(&cache).ok();
     if bytes.is_none() {
-        if let Ok(r) = ctx.client.get(target).header("User-Agent", ytm::UA).timeout(std::time::Duration::from_secs(6)).send().await {
+        if let Ok(r) = ctx.client.get(url).header("User-Agent", ytm::UA).timeout(std::time::Duration::from_secs(6)).send().await {
             if r.status().is_success() {
-                let ct = r.headers().get("content-type").cloned();
                 if let Ok(b) = r.bytes().await {
-                    if b.len() > 500 {
+                    if b.len() > 500 && b.len() <= 15 * 1024 * 1024 {
                         let _ = std::fs::write(&cache, &b);
-                        let _ = ct;
                         bytes = Some(b.to_vec());
                     }
                 }
@@ -498,7 +571,7 @@ async fn image_proxy(ctx: &Arc<Ctx>, target: &str) -> Response {
                 .body(Body::from(b))
                 .unwrap()
         }
-        None => Response::builder().status(302).header(header::LOCATION, target).body(Body::empty()).unwrap(),
+        None => Response::builder().status(404).body(Body::empty()).unwrap(),
     }
 }
 
@@ -519,8 +592,7 @@ pub fn log_line(ctx: &Ctx, msg: &str) {
 /* ---------- /__ipc: replacement for Electron's ipcRenderer ---------- */
 
 async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response {
-    let token_ok = parts.headers.get("x-jeem-token").and_then(|h| h.to_str().ok()) == Some(ctx.token.as_str());
-    if !token_ok {
+    if !has_header_token(ctx, parts) {
         return fail(403, "forbidden");
     }
     let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);

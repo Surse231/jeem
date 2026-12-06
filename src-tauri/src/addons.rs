@@ -175,6 +175,9 @@ pub fn themes_list(ctx: &Ctx) -> Value {
             .into_iter()
             .filter_map(|mut t| {
                 let id = t.get("id").and_then(Value::as_str)?.to_string();
+                if !safe_id(&id) {
+                    return None;
+                }
                 let css = std::fs::read_to_string(d.join(format!("{id}.css"))).ok()?;
                 t["css"] = json!(css);
                 Some(t)
