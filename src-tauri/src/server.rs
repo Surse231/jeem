@@ -180,7 +180,7 @@ fn static_file(ctx: &Ctx, path: &str) -> Response {
         let csp = format!(
             "default-src 'self' {origin} blob: data:; \
              script-src 'self' {origin} 'unsafe-inline' 'unsafe-eval' blob:; \
-             style-src 'self' {origin} 'unsafe-inline'; \
+             style-src 'self' {origin} 'unsafe-inline' https://fonts.googleapis.com https://fonts.cdnfonts.com; \
              img-src 'self' {origin} https: data: blob:; \
              media-src 'self' {origin} https: blob: data:; \
              connect-src 'self' {origin} https:; \
@@ -406,7 +406,7 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
             let on = |k: &str| matches!(get(k).as_str(), "1" | "true");
             reply(spotify::library(ctx, on("likes"), on("playlists")).await)
         }
-        "/api/translate" => {
+        "/api/translate" | "/api/i18n-batch" => {
             let b: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let lines: Vec<String> = b
                 .get("texts")
@@ -414,7 +414,13 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
                 .and_then(Value::as_array)
                 .map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
                 .unwrap_or_default();
-            let to = b.get("targetLang").or_else(|| b.get("to")).and_then(Value::as_str).unwrap_or("en").to_string();
+            let to = b
+                .get("target")
+                .or_else(|| b.get("targetLang"))
+                .or_else(|| b.get("to"))
+                .and_then(Value::as_str)
+                .unwrap_or("en")
+                .to_string();
             ok(json!({ "success": true, "translations": extras::translate(ctx, lines, &to).await }))
         }
         _ => fail(404, "This feature is not available in Jeem yet"),

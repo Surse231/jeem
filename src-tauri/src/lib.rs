@@ -102,9 +102,9 @@ pub fn run() {
         })
         .setup(|app| {
             // JEEM_DATA_DIR lets a development build run next to the installed app without sharing its data.
-            let data_dir = match std::env::var("JEEM_DATA_DIR") {
-                Ok(d) if !d.trim().is_empty() => PathBuf::from(d),
-                _ => app.path().app_local_data_dir()?,
+            let (data_dir, is_custom_data_dir) = match std::env::var("JEEM_DATA_DIR") {
+                Ok(d) if !d.trim().is_empty() => (PathBuf::from(d), true),
+                _ => (app.path().app_local_data_dir()?, false),
             };
             std::fs::create_dir_all(&data_dir)?;
             let listener = std::net::TcpListener::bind("127.0.0.1:38472").or_else(|_| std::net::TcpListener::bind("127.0.0.1:0"))?;
@@ -137,13 +137,19 @@ pub fn run() {
             eprintln!("[jeem] server on http://127.0.0.1:{port}/");
             let page = if data_dir.join("first-run-done").exists() { "index.html" } else { "welcome.html" };
             let url = format!("http://127.0.0.1:{port}/src/renderer/{page}");
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
+            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                 .title("Jeem")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(800.0, 540.0)
                 .decorations(false)
-                .background_color(tauri::window::Color(0, 0, 0, 255))
-                .build()?;
+                .background_color(tauri::window::Color(0, 0, 0, 255));
+            if is_custom_data_dir {
+                builder = builder.data_directory(data_dir.join("webview"));
+            } else if port != 38472 {
+                // Another Jeem instance already holds the default WebView2 profile folder.
+                builder = builder.data_directory(data_dir.join(format!("webview-instance-{port}")));
+            }
+            let window = builder.build()?;
             shell::restore_window(&ctx, &window);
             shell::setup_tray(app)?;
             shell::sync_global_shortcuts(&ctx);

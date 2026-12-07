@@ -1,0 +1,321 @@
+/* Account sidebar button, hero banner, orbital widget (extracted from index.html inline <style>). */
+@layer account {
+  #settings-nav-account.settings-account-nav-btn {
+    height: 48px;
+    min-height: 48px;
+    max-height: 48px;
+    padding: 0 12px;
+    gap: 10px;
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    overflow: hidden;
+  }
+
+  #settings-nav-avatar.settings-nav-avatar {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex: 0 0 30px;
+    display: block;
+  }
+
+  .settings-nav-account-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.15;
+    text-align: left;
+  }
+
+  .settings-nav-account-name {
+    font-size: calc(13.5px * var(--font-scale, 1));
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .settings-nav-account-sub {
+    font-size: calc(11px * var(--font-scale, 1));
+    opacity: 0.72;
+  }
+
+  #tg-account-hero.tg-account-hero {
+    position: relative;
+    width: 100%;
+    min-height: 236px;
+    border-radius: 26px;
+    overflow: hidden;
+    padding: 30px 24px 24px 24px;
+    margin-bottom: 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle 280px at 50% 36%, var(--acc-c1, #733952) 0%, var(--acc-c2, #381a27) 100%);
+    box-sizing: border-box;
+    box-shadow: none;
+    border: none;
+  }
+
+  #tg-account-hero.tg-account-hero::after {
+    display: none;
+  }
+
+  .tg-account-pattern {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .tg-pat-icon {
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    display: block;
+    background-color: rgba(0, 0, 0, 0.24);
+    -webkit-mask: url('../../assets/jeem.svg') no-repeat center / contain;
+    mask: url('../../assets/jeem.svg') no-repeat center / contain;
+    pointer-events: none;
+  }
+
+  .tg-pat-icon.p1  { top: 10%; left: 21%; transform: rotate(-14deg) scale(0.95); opacity: 0.72; }
+  .tg-pat-icon.p2  { top: 24%; left: 31%; transform: rotate(-8deg) scale(1.06); opacity: 0.92; }
+  .tg-pat-icon.p3  { top: 53%; left: 30%; transform: rotate(10deg) scale(0.98); opacity: 0.86; }
+  .tg-pat-icon.p4  { top: 44%; left: 9%;  transform: rotate(-18deg) scale(0.84); opacity: 0.5; }
+  .tg-pat-icon.p5  { bottom: 13%; left: 19%; transform: rotate(12deg) scale(0.9); opacity: 0.64; }
+  .tg-pat-icon.p6  { top: 5%; left: 48%; transform: rotate(5deg) scale(0.92); opacity: 0.75; }
+  .tg-pat-icon.p7  { top: 24%; right: 31%; transform: rotate(12deg) scale(1.06); opacity: 0.92; }
+  .tg-pat-icon.p8  { top: 53%; right: 30%; transform: rotate(-10deg) scale(0.98); opacity: 0.86; }
+  .tg-pat-icon.p9  { top: 10%; right: 21%; transform: rotate(16deg) scale(0.95); opacity: 0.72; }
+  .tg-pat-icon.p10 { top: 44%; right: 9%;  transform: rotate(18deg) scale(0.84); opacity: 0.5; }
+
+  #tg-easter-meme.tg-pat-meme {
+    position: absolute;
+    bottom: 14%;
+    right: 14%;
+    width: 58px;
+    height: 58px;
+    min-width: 58px;
+    max-width: 58px;
+    min-height: 58px;
+    max-height: 58px;
+    border-radius: 12px;
+    object-fit: cover;
+    opacity: 0.96;
+    box-shadow: none;
+    cursor: pointer;
+    pointer-events: auto;
+    user-select: none;
+    touch-action: auto;
+    z-index: 6;
+    display: block;
+    transform: none;
+    transition: transform 220ms cubic-bezier(0.22, 1.35, 0.36, 1), opacity 160ms ease;
+  }
+
+  #tg-easter-meme.tg-pat-meme:hover {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+
+  #tg-easter-meme.tg-pat-meme.switching {
+    opacity: 0;
+    transform: scale(0.78);
+  }
+
+  .tg-account-center {
+    position: relative;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  #btn-pick-account-avatar.account-avatar-picker {
+    position: relative;
+    width: 96px;
+    height: 96px;
+    min-width: 96px;
+    max-width: 96px;
+    min-height: 96px;
+    max-height: 96px;
+    border-radius: 50%;
+    overflow: hidden;
+    cursor: pointer;
+    flex-shrink: 0;
+    background: rgba(0, 0, 0, 0.25);
+    box-shadow: none;
+    border: none;
+  }
+
+  #account-profile-avatar {
+    width: 96px;
+    height: 96px;
+    min-width: 96px;
+    max-width: 96px;
+    min-height: 96px;
+    max-height: 96px;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .account-avatar-overlay {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.45);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+
+  #btn-pick-account-avatar.account-avatar-picker:hover .account-avatar-overlay {
+    opacity: 1;
+  }
+
+  #account-nickname-input.tg-account-name-input {
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #ffffff;
+    font-family: var(--font-family);
+    font-size: calc(21px * var(--font-scale, 1));
+    font-weight: 700;
+    text-align: center;
+    padding: 2px 10px;
+    border-radius: 10px;
+    width: min(260px, 70vw);
+    text-shadow: none;
+  }
+
+  #account-nickname-input.tg-account-name-input:hover,
+  #account-nickname-input.tg-account-name-input:focus {
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  .tg-account-status {
+    display: none;
+  }
+
+  .tg-account-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: #ffffff;
+    color: #1a1a1e;
+    font-size: 11px;
+    font-weight: 800;
+  }
+
+  .acc-btn {
+    height: 38px;
+    padding: 0 16px;
+    font-size: calc(13px * var(--font-scale, 1));
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border-radius: 999px;
+    box-sizing: border-box;
+  }
+
+  .acc-btn svg {
+    flex-shrink: 0;
+  }
+
+  .acc-orbital-widget {
+    position: relative;
+    width: 190px;
+    height: 190px;
+    flex: 0 0 190px;
+    border-radius: 50%;
+    display: block;
+    box-sizing: border-box;
+  }
+
+  .acc-orbital-center {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 66px;
+    height: 66px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 2;
+    pointer-events: none;
+  }
+
+  .acc-orbital-jeem-icon {
+    width: 100%;
+    height: 100%;
+    display: block;
+    background-color: #ffffff;
+    -webkit-mask: url('../../assets/jeem.svg') no-repeat center / contain;
+    mask: url('../../assets/jeem.svg') no-repeat center / contain;
+  }
+
+  .acc-satellite-btn {
+    position: absolute;
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    max-width: 36px;
+    min-height: 36px;
+    max-height: 36px;
+    border-radius: 50%;
+    border: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    box-sizing: border-box;
+    z-index: 3;
+    transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .acc-satellite-btn::before,
+  .acc-satellite-btn::after {
+    display: none;
+  }
+
+  .acc-satellite-btn:hover {
+    transform: scale(1.18);
+    z-index: 5;
+  }
+
+  .acc-satellite-btn:active {
+    transform: scale(0.96);
+  }
+
+  .acc-satellite-btn.sat-soundcloud { top: 4px; left: 77px; background: #ff5500; }
+  .acc-satellite-btn.sat-wave       { top: 20px; left: 135px; background: #1a1222; }
+  .acc-satellite-btn.sat-lastfm     { top: 77px; left: 147px; background: #d51007; }
+  .acc-satellite-btn.sat-discord    { top: 132px; left: 126px; background: #5865f2; }
+  .acc-satellite-btn.sat-ytmusic    { top: 149px; left: 77px; background: #ff0000; }
+  .acc-satellite-btn.sat-spotify    { top: 126px; left: 24px; background: #1ed760; }
+  .acc-satellite-btn.sat-youtube    { top: 60px; left: 7px; background: #ffffff; }
+  body.perf .acc-satellite-btn { transition: none; }
+}
