@@ -808,7 +808,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   let closingSyncModal = false;
   function closeModal(elModal) {
     if (!elModal) return;
-    if (elModal.id === 'tools-install-modal' && (!state || !state.toolsReady)) return;
     if (typeof el !== 'undefined' && el && elModal === el.syncModeOverlay) {
       if (!closingSyncModal && syncState && syncState.active) {
         closingSyncModal = true;
@@ -19582,7 +19581,10 @@ function bindCoverHoldZoom(wrapEl) {
     syncBgVideoPlayback();
   }
 
-  function currentUiAlpha() { return Number(document.getElementById('slider-ui-alpha').value); }
+  function currentUiAlpha() {
+    const s = document.getElementById('slider-ui-alpha');
+    return s ? Number(s.value) : Number(localStorage.getItem('jeem_ui_alpha') || 100);
+  }
   function setUiAlphaViaSlider(v) { const s = document.getElementById('slider-ui-alpha'); if (!s) return; s.value = v; s.dispatchEvent(new Event('input', { bubbles: true })); }
   function backgroundActive() { return !!localStorage.getItem('jeem_bg_url') || getAdv('cover_bg', false); }
   function onBackgroundChanged(kind, enabled) {
@@ -21244,6 +21246,10 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   function showSettingsCategory(cat) {
+    if (window.__jeemSettingsUI && typeof window.__jeemSettingsUI.showCategory === 'function') {
+      window.__jeemSettingsUI.showCategory(cat);
+      return;
+    }
     if (cat === 'appearance' || cat === 'overview' || !cat || cat === 'home' || !document.querySelector(`#view-settings .settings-section[data-cat="${cat}"]`)) cat = 'interface';
     document.querySelectorAll('#view-settings .setting-item.hidden').forEach(i => i.classList.remove('hidden'));
     document.querySelectorAll('#view-settings .settings-section').forEach(s => {
@@ -23218,10 +23224,6 @@ function bindCoverHoldZoom(wrapEl) {
       const openModals = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)'));
       if (openModals.length > 0) {
         const topModal = openModals[openModals.length - 1];
-        if (topModal.id === 'tools-install-modal' && (!state || !state.toolsReady)) {
-          e.preventDefault();
-          return;
-        }
         e.preventDefault();
         closeModal(topModal);
         return;
@@ -27861,17 +27863,51 @@ function bindCoverHoldZoom(wrapEl) {
     listBox.appendChild(podEpisodesList(podView.episodes));
   }
 
-  async function podFillShowsRow(rowBox, query, token) {
-    try {
-      const data = await podGet(`/api/podcast-search?type=shows&limit=14&q=${encodeURIComponent(query)}`);
-      if (token !== podRenderToken) return;
-      rowBox.innerHTML = '';
-      const shows = (data && data.shows) || [];
-      if (!shows.length) { rowBox.appendChild(podHint(t('Nothing found'))); return; }
-      shows.forEach(s => rowBox.appendChild(podShowCard(s)));
-    } catch (_) {
-      if (token === podRenderToken) { rowBox.innerHTML = ''; rowBox.appendChild(podHint(t('Could not load'))); }
+  function podRetryHint(msg, onRetry) {
+    const box = document.createElement('div');
+    box.className = 'pod-retry-box';
+    const text = document.createElement('span');
+    text.textContent = msg;
+    box.appendChild(text);
+    if (typeof onRetry === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-outline-pill pod-retry-btn';
+      btn.textContent = t('Retry');
+      btn.addEventListener('click', () => onRetry());
+      box.appendChild(btn);
     }
+    return box;
+  }
+
+  async function podFillShowsRow(rowBox, query, token) {
+    const run = async () => {
+      rowBox.innerHTML = '';
+      rowBox.appendChild(podHint(t('Loading...')));
+      try {
+        const data = await podGet(`/api/podcast-search?type=shows&limit=14&q=${encodeURIComponent(query)}`);
+        if (token !== podRenderToken) return;
+        rowBox.innerHTML = '';
+        const shows = (data && data.shows) || [];
+        if (!shows.length) {
+          const reason = state.toolsReady === false
+            ? t('Podcasts require yt-dlp (installing in background)')
+            : t('Could not load podcasts');
+          rowBox.appendChild(podRetryHint(reason, run));
+          return;
+        }
+        shows.forEach(s => rowBox.appendChild(podShowCard(s)));
+      } catch (_) {
+        if (token === podRenderToken) {
+          rowBox.innerHTML = '';
+          const reason = state.toolsReady === false
+            ? t('Podcasts require yt-dlp (installing in background)')
+            : t('Could not load podcasts');
+          rowBox.appendChild(podRetryHint(reason, run));
+        }
+      }
+    };
+    await run();
   }
 
   async function renderPodDiscover(body, token) {
@@ -27888,20 +27924,30 @@ function bindCoverHoldZoom(wrapEl) {
       body.appendChild(secShows);
       body.appendChild(secEps);
       const q = encodeURIComponent(podQuery);
-      podGet(`/api/podcast-search?type=shows&limit=18&q=${q}`).then((data) => {
-        if (token !== podRenderToken) return;
+      const loadShows = () => {
         grid.innerHTML = '';
-        const shows = (data && data.shows) || [];
-        if (!shows.length) grid.appendChild(podHint(t('Nothing found')));
-        shows.forEach(s => grid.appendChild(podShowCard(s)));
-      }).catch(() => { if (token === podRenderToken) { grid.innerHTML = ''; grid.appendChild(podHint(t('Could not load'))); } });
-      podGet(`/api/podcast-search?type=episodes&q=${q}`).then((data) => {
-        if (token !== podRenderToken) return;
+        grid.appendChild(podHint(t('Searching...')));
+        podGet(`/api/podcast-search?type=shows&limit=18&q=${q}`).then((data) => {
+          if (token !== podRenderToken) return;
+          grid.innerHTML = '';
+          const shows = (data && data.shows) || [];
+          if (!shows.length) grid.appendChild(podRetryHint(t('Nothing found'), loadShows));
+          shows.forEach(s => grid.appendChild(podShowCard(s)));
+        }).catch(() => { if (token === podRenderToken) { grid.innerHTML = ''; grid.appendChild(podRetryHint(t('Could not load'), loadShows)); } });
+      };
+      const loadEps = () => {
         epsBox.innerHTML = '';
-        const eps = (data && data.episodes) || [];
-        if (!eps.length) { epsBox.appendChild(podHint(t('Nothing found'))); return; }
-        epsBox.appendChild(podEpisodesList(eps));
-      }).catch(() => { if (token === podRenderToken) { epsBox.innerHTML = ''; epsBox.appendChild(podHint(t('Could not load'))); } });
+        epsBox.appendChild(podHint(t('Searching...')));
+        podGet(`/api/podcast-search?type=episodes&q=${q}`).then((data) => {
+          if (token !== podRenderToken) return;
+          epsBox.innerHTML = '';
+          const eps = (data && data.episodes) || [];
+          if (!eps.length) { epsBox.appendChild(podRetryHint(t('Nothing found'), loadEps)); return; }
+          epsBox.appendChild(podEpisodesList(eps));
+        }).catch(() => { if (token === podRenderToken) { epsBox.innerHTML = ''; epsBox.appendChild(podRetryHint(t('Could not load'), loadEps)); } });
+      };
+      loadShows();
+      loadEps();
       return;
     }
 
@@ -27926,9 +27972,9 @@ function bindCoverHoldZoom(wrapEl) {
       body.appendChild(sec);
       return { rowBox, query: c[lang] };
     });
-    for (const r of rows) {
+    for (let i = 0; i < rows.length; i += 3) {
       if (token !== podRenderToken) return;
-      await podFillShowsRow(r.rowBox, r.query, token);
+      await Promise.all(rows.slice(i, i + 3).map(r => podFillShowsRow(r.rowBox, r.query, token)));
     }
   }
 
@@ -30628,6 +30674,18 @@ function bindCoverHoldZoom(wrapEl) {
   if (btnPlayMyWave) {
     btnPlayMyWave.addEventListener('click', playMyWave);
   }
+  window.__jeemQuickStart = () => {
+    if (Array.isArray(state.history) && state.history.length > 0 && state.history[0]) {
+      playTrack(state.history[0], state.history.slice(0, 30), 0);
+      return;
+    }
+    if (typeof playMyWave === 'function') {
+      playMyWave();
+      return;
+    }
+    if (typeof switchView === 'function') switchView('wave');
+  };
+  window.__jeemHasHistory = () => Array.isArray(state.history) && state.history.length > 0;
 
   if (el.btnRefreshVibe) {
     el.btnRefreshVibe.addEventListener('click', async () => {
@@ -31289,16 +31347,17 @@ function bindCoverHoldZoom(wrapEl) {
       }
 
       if (uniqueTracks.length === 0) {
-        if (!isRefresh) {
+        if (!isRefresh || !myWaveCurrentTracks.length) {
           myWaveCurrentTracks = [];
           if (homeMode === 'wave') {
             if (focusedMeta) focusedMeta.innerHTML = '';
             if (vibeGrid) {
               vibeGrid.innerHTML = `
-                <div class="my-wave-retry-container" style="display: flex; align-items: center; justify-content: center; gap: 8px; margin: auto; padding: 24px; color: var(--md-sys-color-on-surface-variant); font-size: 14px;">
+                <div class="my-wave-retry-container" style="display: flex; align-items: center; justify-content: center; gap: 10px; margin: auto; padding: 24px; color: var(--md-sys-color-on-surface-variant); font-size: 14px;">
                   <span>Couldn't load recommendations</span>
-                  <button class="btn-icon-pill" id="btn-retry-vibe" title="Retry" aria-label="Retry" style="width: 32px; height: 32px;">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+                  <button class="btn-outline-pill" id="btn-retry-vibe" type="button">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+                    <span>Retry</span>
                   </button>
                 </div>
               `;
@@ -33137,8 +33196,11 @@ function bindCoverHoldZoom(wrapEl) {
 
     
 
-    if (btnClose) btnClose.style.display = 'none';
-    if (btnDismiss) btnDismiss.style.display = 'none';
+    if (btnClose) btnClose.style.display = 'inline-flex';
+    if (btnDismiss) {
+      btnDismiss.textContent = isError ? 'Not now' : 'Continue in background';
+      btnDismiss.style.display = 'inline-flex';
+    }
     if (btnDownload) btnDownload.style.display = 'none';
 
     if (isError) {
@@ -33211,12 +33273,13 @@ function bindCoverHoldZoom(wrapEl) {
     }, 500);
   }
 
-  function startToolsInstall() {
+  function startToolsInstall(manual = false) {
+    if (manual) state.toolsModalDismissed = false;
     const btnInstall = document.getElementById('btn-install-tools');
     if (btnInstall) btnInstall.disabled = true;
 
     const modal = document.getElementById('tools-install-modal');
-    if (modal) openModal(modal);
+    if (modal && (manual || !state.toolsModalDismissed)) openModal(modal);
 
     const btnClose = document.getElementById('btn-close-tools-modal');
     const btnDismiss = document.getElementById('btn-dismiss-tools-modal');
@@ -33224,8 +33287,11 @@ function bindCoverHoldZoom(wrapEl) {
     const btnRetry = document.getElementById('btn-retry-tools');
     const errEl = document.getElementById('tools-error-msg');
 
-    if (btnClose) btnClose.style.display = 'none';
-    if (btnDismiss) btnDismiss.style.display = 'none';
+    if (btnClose) btnClose.style.display = 'inline-flex';
+    if (btnDismiss) {
+      btnDismiss.textContent = 'Continue in background';
+      btnDismiss.style.display = 'inline-flex';
+    }
     if (btnDownload) btnDownload.style.display = 'none';
     if (btnRetry) btnRetry.style.display = 'none';
     if (errEl) errEl.style.display = 'none';
@@ -33250,8 +33316,8 @@ function bindCoverHoldZoom(wrapEl) {
       if (!isYtDlp || !isFfmpeg) {
         state.toolsReady = false;
         const modal = document.getElementById('tools-install-modal');
-        if (modal) openModal(modal);
-        startToolsInstall();
+        if (modal && (promptUser || !state.toolsModalDismissed)) openModal(modal);
+        startToolsInstall(promptUser);
       } else {
         state.toolsReady = true;
         const modal = document.getElementById('tools-install-modal');
@@ -33265,7 +33331,7 @@ function bindCoverHoldZoom(wrapEl) {
   const btnInstallTools = document.getElementById('btn-install-tools');
   if (btnInstallTools) {
     btnInstallTools.addEventListener('click', () => {
-      startToolsInstall();
+      startToolsInstall(true);
     });
   }
 
@@ -33289,14 +33355,17 @@ function bindCoverHoldZoom(wrapEl) {
 
   if (btnDismissToolsModal && toolsModal) {
     btnDismissToolsModal.addEventListener('click', () => {
-      if (!state.toolsReady) return;
+      state.toolsModalDismissed = true;
       closeModal(toolsModal);
+      if (!state.toolsReady && typeof showToast === 'function') {
+        showToast('Downloading components in the background...', 'info');
+      }
     });
   }
 
   if (btnCloseToolsModal && toolsModal) {
     btnCloseToolsModal.addEventListener('click', () => {
-      if (!state.toolsReady) return;
+      state.toolsModalDismissed = true;
       closeModal(toolsModal);
     });
   }
@@ -33304,12 +33373,8 @@ function bindCoverHoldZoom(wrapEl) {
   if (toolsModal) {
     toolsModal.addEventListener('click', (e) => {
       if (e.target === toolsModal) {
-        if (!state.toolsReady) {
-          e.stopPropagation();
-          e.preventDefault();
-        } else {
-          closeModal(toolsModal);
-        }
+        state.toolsModalDismissed = true;
+        closeModal(toolsModal);
       }
     });
   }

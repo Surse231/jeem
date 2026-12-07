@@ -1,0 +1,271 @@
+/* Modular UI/UX polish, responsive fixes, settings sub-tabs, and progressive disclosure. */
+@layer polish {
+  /* 1. Typography: prevent ragged headings & orphan lines */
+  h1, h2, h3, .section-title, .settings-section-title, .dialog-header h3 {
+    text-wrap: balance;
+  }
+
+  p, .setting-hint, .view-subtitle, .pod-hint, .vibe-empty-hint {
+    text-wrap: pretty;
+  }
+
+  /* 2. Accessible keyboard focus ring */
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  [role="tab"]:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid var(--md-sys-color-primary);
+    outline-offset: 2px;
+  }
+
+  /* 3. Modal backdrop covers 100% of viewport even under CSS zoom */
+  .modal-backdrop {
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* 4. Expand hit area of compact player bar controls without bloating visuals */
+  .playbar .control-btn,
+  .playbar .btn-icon-pill {
+    position: relative;
+  }
+
+  .playbar .control-btn::after,
+  .playbar .btn-icon-pill::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+    border-radius: inherit;
+  }
+
+  /* 5. Prevent premature truncation of track title in player bar */
+  .playbar .track-meta {
+    min-width: 145px;
+  }
+
+  /* 6. Smart empty-state quick-play pill in player bar (Improvement #2) */
+  .playbar-quickstart-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 45%, transparent);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent);
+    color: var(--md-sys-color-on-surface);
+    font-size: calc(11.5px * var(--font-scale, 1));
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    overflow: visible;
+    transition: background-color 140ms ease, transform 100ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms ease;
+  }
+
+  .playbar-quickstart-btn:hover {
+    background: color-mix(in srgb, var(--md-sys-color-primary) 26%, transparent);
+    border-color: color-mix(in srgb, var(--md-sys-color-primary) 70%, transparent);
+  }
+
+  .playbar-quickstart-btn:active {
+    transform: scale(0.96);
+  }
+
+  .playbar-quickstart-btn.hidden {
+    display: none;
+  }
+
+  /* 7. Honest error + Retry card for Podcasts & My Vibe (Improvement #3) */
+  .pod-retry-box {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 18px;
+    border-radius: var(--md-shape-corner-m, 12px);
+    background: color-mix(in srgb, var(--md-sys-color-surface-container) 78%, transparent);
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: calc(13px * var(--font-scale, 1));
+  }
+
+  .pod-retry-btn {
+    height: 32px;
+    padding: 0 14px;
+    font-size: calc(12.5px * var(--font-scale, 1));
+    flex-shrink: 0;
+  }
+
+  /* 8. Reorganized Settings: section header, pill sub-tabs, Reset button, Progressive Disclosure (Improvement #4) */
+  .settings-sec-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-right: 48px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+
+  .settings-sec-heading {
+    font-size: calc(20px * var(--font-scale, 1));
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface);
+    margin: 0;
+  }
+
+  .settings-reset-sec-btn {
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-outline) 35%, transparent);
+    background: transparent;
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: calc(12px * var(--font-scale, 1));
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, transform 100ms ease;
+  }
+
+  .settings-reset-sec-btn:hover {
+    background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .settings-reset-sec-btn:active {
+    transform: scale(0.96);
+  }
+
+  .settings-subtabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+
+  .settings-subtab-btn {
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-outline) 25%, transparent);
+    background: color-mix(in srgb, var(--md-sys-color-surface-container) 75%, transparent);
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: calc(13px * var(--font-scale, 1));
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 100ms ease;
+  }
+
+  .settings-subtab-btn:hover {
+    color: var(--md-sys-color-on-surface);
+    background: var(--md-sys-color-surface-container-high);
+  }
+
+  .settings-subtab-btn.active {
+    background: var(--md-sys-color-primary-container);
+    color: var(--md-sys-color-on-primary-container);
+    border-color: color-mix(in srgb, var(--md-sys-color-primary) 50%, transparent);
+    font-weight: 600;
+  }
+
+  .settings-subtab-btn:active {
+    transform: scale(0.96);
+  }
+
+  .settings-subpane.subpane-hidden {
+    display: none;
+  }
+
+  .setting-item.pd-collapsed {
+    display: none;
+  }
+
+  .settings-group-label {
+    font-size: calc(12px * var(--font-scale, 1));
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--md-sys-color-on-surface-variant);
+    margin: 14px 4px 6px;
+    opacity: 0.85;
+  }
+
+  .settings-group-label:first-child {
+    margin-top: 2px;
+  }
+
+  .settings-advanced-disclosure {
+    margin-top: 12px;
+    border-radius: var(--md-shape-corner-l, 16px);
+    background: color-mix(in srgb, var(--md-sys-color-surface-container) 55%, transparent);
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 35%, transparent);
+    padding: 4px 10px 10px;
+  }
+
+  .settings-advanced-disclosure > summary {
+    cursor: pointer;
+    padding: 10px 6px;
+    font-size: calc(13px * var(--font-scale, 1));
+    font-weight: 600;
+    color: var(--md-sys-color-on-surface-variant);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .settings-advanced-disclosure > summary::after {
+    content: "▾";
+    font-size: 12px;
+    transition: transform 160ms ease;
+  }
+
+  .settings-advanced-disclosure[open] > summary::after {
+    transform: rotate(180deg);
+  }
+
+  /* 9. Minimum window (800x540) responsive fixes */
+  #view-settings .settings-nav {
+    overflow-y: auto;
+    max-height: 100%;
+    min-height: 0;
+  }
+
+  @media (max-width: 960px), (max-height: 620px) {
+    #view-settings .settings-view {
+      padding: 12px 14px;
+    }
+
+    #view-settings .settings-layout {
+      gap: 12px;
+      min-height: 0;
+    }
+
+    #view-settings .settings-nav {
+      width: 200px;
+      min-width: 185px;
+      padding: 6px;
+    }
+
+    #view-settings .settings-nav-btn {
+      min-height: 36px;
+      padding: 6px 10px;
+    }
+
+    .playbar .track-meta {
+      min-width: 105px;
+      max-width: 165px;
+    }
+
+    .playbar #btn-edit-current-track,
+    .playbar #btn-playbar-share {
+      display: none;
+    }
+  }
+}

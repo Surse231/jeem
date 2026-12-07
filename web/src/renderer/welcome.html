@@ -1136,8 +1136,8 @@
           <h2 class="step-header-title" data-i18n>Choose your look</h2>
           <p class="step-header-subtitle" data-i18n>Select a preset or fine-tune color and intensity to your liking.</p>
 
-          <div class="themes-grid">
-            <div class="theme-card" data-preset="dark">
+          <div class="themes-grid" role="radiogroup" aria-label="Theme presets">
+            <div class="theme-card" data-preset="dark" role="radio" tabindex="0" aria-checked="false">
               <div class="mockup-window mock-dark">
                 <div class="mock-topbar"><div class="mock-search"></div></div>
                 <div class="mock-body">
@@ -1150,7 +1150,7 @@
               <span class="theme-card-name" data-i18n>Dark</span>
             </div>
 
-            <div class="theme-card" data-preset="light">
+            <div class="theme-card" data-preset="light" role="radio" tabindex="0" aria-checked="false">
               <div class="mockup-window mock-light">
                 <div class="mock-topbar"><div class="mock-search"></div></div>
                 <div class="mock-body">
@@ -1163,7 +1163,7 @@
               <span class="theme-card-name" data-i18n>Light</span>
             </div>
 
-            <div class="theme-card" data-preset="discord">
+            <div class="theme-card" data-preset="discord" role="radio" tabindex="0" aria-checked="false">
               <div class="mockup-window mock-discord">
                 <div class="mock-topbar"><div class="mock-search"></div></div>
                 <div class="mock-body">
@@ -1176,7 +1176,7 @@
               <span class="theme-card-name" data-i18n>Discord</span>
             </div>
 
-            <div class="theme-card active" data-preset="light-purple-vibrant">
+            <div class="theme-card active" data-preset="light-purple-vibrant" role="radio" tabindex="0" aria-checked="true">
               <div class="mockup-window mock-light-purple-vibrant">
                 <div class="mock-topbar"><div class="mock-search"></div></div>
                 <div class="mock-body">
@@ -1734,10 +1734,21 @@
     }
 
     themeCards.forEach((card) => {
-      card.addEventListener('click', () => {
-        themeCards.forEach((c) => c.classList.remove('active'));
+      const selectCard = () => {
+        themeCards.forEach((c) => {
+          c.classList.remove('active');
+          c.setAttribute('aria-checked', 'false');
+        });
         card.classList.add('active');
+        card.setAttribute('aria-checked', 'true');
         applyPreset(card.getAttribute('data-preset'));
+      };
+      card.addEventListener('click', selectCard);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          selectCard();
+        }
       });
     });
 

@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;600;700&display=swap');
+/* Google Sans is loaded via <link> in index.html; avoid duplicate @import. */
 
 @font-face {
   font-family: "VAGRoundedLTCYR-Black";
@@ -144,26 +144,22 @@ button, .chip-btn, .mix-card, .track-row, .rail-icon-btn, .theme-mode-btn,
 .theme-swatch, .titlebar-btn, .format-chip, .quality-chip, .hq-preset-chip {
   touch-action: manipulation;
   transform-origin: center;
-  transform: translateZ(0);
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-  image-rendering: -webkit-optimize-contrast;
-  transition: background-color var(--transition-hover-out), color var(--transition-hover-out), transform 0.12s cubic-bezier(0.2, 0, 0, 1), border-radius 0.15s cubic-bezier(0.2, 0, 0, 1), opacity var(--transition-fast), filter var(--transition-fast);
+  transition: background-color var(--transition-hover-out), color var(--transition-hover-out), border-color var(--transition-hover-out), transform 120ms cubic-bezier(0.2, 0, 0, 1), border-radius 150ms cubic-bezier(0.2, 0, 0, 1), opacity var(--transition-fast);
 }
 
 button:not(.btn-play-pause):not(.nav-item):hover, .chip-btn:hover, .mix-card:hover, .track-row:hover, .rail-icon-btn:hover, .theme-mode-btn:hover,
 .preset-chip:hover, .lyrics-action-btn:hover, .btn-icon-pill:hover, .btn-pill-primary:hover, .btn-outline-pill:hover,
 .theme-swatch:hover, .titlebar-btn:hover, .format-chip:hover, .quality-chip:hover, .hq-preset-chip:hover {
-  transition: background-color var(--transition-hover), color var(--transition-hover), border-color var(--transition-hover);
+  transition: background-color var(--transition-hover), color var(--transition-hover), border-color var(--transition-hover), transform 120ms cubic-bezier(0.2, 0, 0, 1), border-radius 150ms cubic-bezier(0.2, 0, 0, 1), opacity var(--transition-fast);
 }
 
-button:not(.btn-play-pause):not(.nav-item):not(.settings-nav-btn):active, .chip-btn:active, .mix-card:active, .rail-icon-btn:active,
+button:not(.btn-play-pause):not(.nav-item):not(.settings-nav-btn):active, .chip-btn:active, .rail-icon-btn:active,
 .theme-mode-btn:active, .preset-chip:active, .btn-icon-pill:active, .btn-pill-primary:active,
 .btn-outline-pill:active, .theme-swatch:active, .titlebar-btn:active,
 .format-chip:active, .quality-chip:active, .hq-preset-chip:active {
-  transform: none;
+  transform: scale(0.96);
   background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
-  transition: background-color 150ms ease;
+  transition: background-color 120ms ease, transform 90ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .bg-mesh-layer {
@@ -3826,8 +3822,8 @@ body.perf .playbar .time-label { transition: none !important; }
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   background: rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
