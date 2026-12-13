@@ -1,7 +1,8 @@
-const TRACK_SORT_MODES = ['manual', 'added-desc', 'added-asc'];
+const TRACK_SORT_MODES = ['manual', 'manual-reverse', 'added-desc', 'added-asc'];
 
 function sortTracks(tracks, mode) {
   const list = Array.isArray(tracks) ? tracks.slice() : [];
+  if (mode === 'manual-reverse') return list.reverse();
   if (mode !== 'added-desc' && mode !== 'added-asc') return list;
   const dir = mode === 'added-desc' ? -1 : 1;
   return list.sort((a, b) => {

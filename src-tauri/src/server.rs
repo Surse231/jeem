@@ -62,7 +62,7 @@ fn is_oauth_callback(path: &str) -> bool {
 
 fn valid_host(ctx: &Ctx, parts: &Parts) -> bool {
     let Some(host) = parts.headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
-        return true;
+        return false;
     };
     let h = host.trim().to_ascii_lowercase();
     h == format!("127.0.0.1:{}", ctx.port) || h == format!("localhost:{}", ctx.port)
@@ -135,6 +135,9 @@ async fn handle(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
     let resp = if path == "/__file" {
         local::serve_file(&ctx, &query, &parts.headers).await
     } else if let Some(cmd) = path.strip_prefix("/__ipc/") {
+        if parts.method != Method::POST || !has_header_token(&ctx, &parts) {
+            return with_security_headers(fail(403, "forbidden"));
+        }
         let bytes = match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
             Ok(b) => b,
             Err(e) => {
@@ -156,7 +159,13 @@ async fn handle(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
 }
 
 fn static_file(ctx: &Ctx, path: &str) -> Response {
-    let path = if path == "/" { INDEX } else { path };
+    if path == "/" {
+        return Response::builder()
+            .status(StatusCode::FOUND)
+            .header(header::LOCATION, INDEX)
+            .body(Body::empty())
+            .unwrap();
+    }
     let resolver = ctx.app.asset_resolver();
     let asset = resolver.get(path.to_string()).or_else(|| resolver.get(path.trim_start_matches('/').to_string()));
     let Some(asset) = asset else {
@@ -238,7 +247,8 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
         }
         "/api/new-releases" => {
             let names: Vec<String> = get("artists").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-            ok(json!({ "success": true, "releases": ytm::new_releases(ctx, &names).await }))
+            let refresh = matches!(get("refresh").as_str(), "1" | "true");
+            ok(json!({ "success": true, "releases": ytm::new_releases(ctx, &names, refresh).await }))
         }
         "/api/ai-test" => {
             let b: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -666,6 +676,9 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         }
         "getDiagnostics" => json!({ "version": "0.1.0", "platform": "win32", "dataDir": ctx.data_dir.to_string_lossy(), "port": ctx.port }),
         "getGpuCompositing" => json!("enabled"),
+        // The renderer's origin changes with the local port. Keep identity outside synced preferences.
+        "socialIdentity" => crate::identity::read(ctx),
+        "saveSocialIdentity" => json!(crate::identity::save(ctx, arg(0))),
         "storageInitSync" => std::fs::read_to_string(ctx.data_dir.join("storage.json"))
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())

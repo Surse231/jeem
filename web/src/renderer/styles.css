@@ -2864,7 +2864,10 @@ body.show-source-logo .track-source-logo-badge {
   background: transparent;
   font-weight: 600;
 }
-.lyrics-container.no-transition .lyric-line,
+.lyrics-container.no-transition .lyric-line {
+  transition: none !important;
+  transition-delay: 0s !important;
+}
 .lyrics-return-btn {
   position: absolute;
   left: 50%;
@@ -9992,8 +9995,7 @@ body:not(.m3-cover-on) .m3c-wrap { width: 72px; height: 72px; aspect-ratio: 1 / 
 body:not(.m3-cover-on) .m3c-wrap > img { visibility: visible; width: 100%; height: 100%; object-fit: cover; display: block; border-radius: var(--md-shape-corner-medium, 12px); }
 body:not(.m3-cover-on) .m3c-canvas { display: none !important; }
 
-body.home-spotify #home-hero { display: none; }
-body:not(.home-spotify) #sp-home { display: none; }
+
 .sp-home {
   display: flex;
   flex-direction: column;
@@ -10125,10 +10127,8 @@ body:not(.home-spotify) #sp-home { display: none; }
 }
 body.perf .sp-tile, body.perf .sp-card { transition: none !important; }
 
-body.home-spotify #view-discover,
-body.home-spotify .discover-content,
-#view-discover:has(#sp-home:not([hidden])),
-.discover-content:has(#sp-home:not([hidden])) {
+body.home-wave #view-discover,
+body.home-wave .discover-content {
   height: auto !important;
   overflow: visible !important;
   min-height: 100%;
@@ -14903,6 +14903,13 @@ body:not(.mini) .titlebar-controls .titlebar-btn.close-btn {
 @keyframes wave-drift { 0% { transform: translate(0, 0) scale(1); } 50% { transform: translate(14%, 10%) scale(1.25); } 100% { transform: translate(-10%, -8%) scale(.9); } }
 .wave-center { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 40px 24px; text-align: center; color: #fff; max-width: 640px; }
 .wave-title { margin: 0; font-size: calc(44px * var(--font-scale, 1)); font-weight: 800; letter-spacing: -1px; text-shadow: 0 2px 18px rgba(0,0,0,.35); }
+.wave-similar-pill { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; height: 32px; padding: 0 12px 0 14px; border-radius: 999px; border: 1px solid rgba(126,224,192,.48); background: rgba(16,24,22,.52); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); color: #eafff7; font: inherit; font-size: calc(13px * var(--font-scale, 1)); font-weight: 600; cursor: pointer; transition: background-color .15s, border-color .15s, transform .15s; }
+.wave-similar-pill:hover { background: rgba(24,40,36,.72); border-color: rgba(126,224,192,.8); }
+.wave-similar-pill:active { transform: scale(.97); }
+.wave-similar-pill.hidden { display: none; }
+.wave-similar-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wave-similar-pill-x { display: inline-flex; align-items: center; justify-content: center; opacity: .75; flex-shrink: 0; }
+.wave-similar-pill:hover .wave-similar-pill-x { opacity: 1; }
 .wave-now { min-height: 22px; font-size: calc(15px * var(--font-scale, 1)); opacity: .92; text-shadow: 0 1px 10px rgba(0,0,0,.4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .wave-play { width: 84px; height: 84px; border-radius: 50%; border: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; background: #fff; color: #111; box-shadow: 0 10px 34px rgba(0,0,0,.35); transition: transform .15s; }
 .wave-play:hover { transform: scale(1.06); }
@@ -15017,8 +15024,8 @@ body.wave-view:not(.wave-rp-open) #right-panel { display: none !important; }
 .wave-settings-close:hover { background: rgba(255,255,255,.28); transform: scale(1.06); }
 
 /* karaoke view: like and dislike beside the volume */
-#btn-tvk-karaoke-mode { right: 236px !important; }
-#btn-translate-lyrics { right: 288px !important; }
+#btn-tvk-karaoke-mode { right: 132px !important; }
+#btn-translate-lyrics { right: 184px !important; }
 /* karaoke and translate buttons: the straight slash is drawn when the function is off */
 #btn-tvk-karaoke-mode .karaoke-off-slash, #btn-translate-lyrics .translate-off-slash { display: none; }
 #btn-tvk-karaoke-mode.off .karaoke-off-slash, #btn-translate-lyrics:not(.active) .translate-off-slash { display: block; }
@@ -15103,8 +15110,10 @@ body.hide-titlebar:not(.classic-sidebar):not(.mini) .app-layout {
   100% { border-radius: 54% 46% 52% 48% / 48% 54% 46% 52%; }
 }
 
-/* My Vibe: the blurred cover is the background of the whole window */
-#wave-app-bg { position: fixed; inset: -60px; z-index: 0; background-size: cover; background-position: center; filter: blur(30px) saturate(150%) brightness(.7); opacity: 0; pointer-events: none; transition: opacity .9s ease; }
+/* My Vibe: the blurred cover is the background of the whole window (floats smoothly behind the cursor) */
+#wave-app-bg { position: fixed; inset: 0; z-index: 0; overflow: hidden; opacity: 0; pointer-events: none; transition-property: opacity; transition-duration: 900ms; transition-timing-function: ease; }
+#wave-app-bg .wave-app-bg-img { position: absolute; inset: calc(-1 * max(260px, 16vmax)); background-size: cover; background-position: center; filter: blur(26px) saturate(152%) brightness(.72); transform: translate3d(0, 0, 0); transform-origin: 50% 50%; transition-property: background-image; transition-duration: 900ms; transition-timing-function: ease; }
+body.wave-view.wave-cover-on #wave-app-bg .wave-app-bg-img { will-change: transform; }
 body.wave-view.wave-cover-on #wave-app-bg { opacity: 1; }
 body.wave-view.wave-cover-on #view-wave .wave-cover-bg { display: none; }
 body.wave-view.wave-cover-on #view-wave .wave-stage::after { display: none; }
@@ -15116,6 +15125,10 @@ html body.wave-view.wave-cover-on.wave-cover-on :is(.sidebar, .playbar, .titleba
 html body.wave-view.wave-cover-on.wave-cover-on :is(.sidebar, .playbar, .titlebar) :is(svg, .icon, i) { color: #fff; }
 body.wave-view.wave-cover-on #view-wave .wave-stage { border-radius: 0; }
 body.wave-view.wave-cover-on .sidebar::before, body.wave-view.wave-cover-on .sidebar::after, body.wave-view.wave-cover-on .playbar::after, body.wave-view.wave-cover-on .playbar::before { display: none !important; }
+body.perf #wave-app-bg .wave-app-bg-img,
+body.perf #view-wave .wave-cover-bg,
+html.force-reduced-motion #wave-app-bg .wave-app-bg-img,
+html.force-reduced-motion #view-wave .wave-cover-bg { transform: translate3d(0, 0, 0) !important; will-change: auto; }
 
 /* My Vibe: when the page opens, the cover spreads softly from the centre over the whole window (no hard edge) */
 @property --wave-spread { syntax: '<percentage>'; inherits: false; initial-value: 0%; }

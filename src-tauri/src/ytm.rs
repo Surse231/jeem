@@ -1076,27 +1076,28 @@ async fn resolve_batch(ctx: &Arc<Ctx>, pages: Vec<String>) {
         return;
     }
     let (ctx2, urls) = (ctx.clone(), todo.clone());
-    let out = tauri::async_runtime::spawn_blocking(move || -> String {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
         let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
+        cmd.env("PYTHONUNBUFFERED", "1");
         cmd.args(["-q", "--no-warnings", "--no-playlist", "--ignore-errors", "-f", "bestaudio[ext=m4a]/bestaudio", "--print", "%(id)s|%(url)s", "--"]);
         cmd.args(&urls);
-        // One broken page makes the tool exit with an error although the others were printed: keep what it printed.
-        cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
-    })
-    .await
-    .unwrap_or_default();
-    {
-        let mut cache = ctx.stream_cache.lock().unwrap();
-        for line in out.lines() {
+        // Make each result playable while the rest of the batch is still resolving.
+        let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+        let stdout = child.stdout.take().expect("piped stdout");
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Some((id, direct)) = line.trim().split_once('|') else { continue };
             if !direct.starts_with("http") {
                 continue;
             }
-            if let Some(page) = todo.iter().find(|p| crate::cache::key_for(p) == id) {
-                cache.insert(page.clone(), (Instant::now(), direct.to_string()));
+            if let Some(page) = urls.iter().find(|p| crate::cache::key_for(p) == id) {
+                ctx2.stream_cache.lock().unwrap().insert(page.clone(), (Instant::now(), direct.to_string()));
             }
         }
-    }
+        let _ = child.wait();
+    }).await;
     let mut busy = ctx.resolving.lock().unwrap();
     for p in &todo {
         busy.remove(p);
@@ -1140,6 +1141,9 @@ pub async fn resolve_direct(ctx: &Arc<Ctx>, page_url: &str) -> Result<String, St
     for _ in 0..80 {
         if !ctx.resolving.lock().unwrap().contains(page_url) {
             break;
+        }
+        if let Some(u) = cached_stream(ctx, page_url) {
+            return Ok(u);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1502,56 +1506,254 @@ async fn dz_releases(ctx: &Ctx, id: u64, artist_name: &str) -> Vec<Value> {
     list.into_iter().map(|(_, v)| v).collect()
 }
 
-/// Newest releases of the given artists (up to three per artist), newest first. The caller keeps only the fresh ones.
-pub async fn new_releases(ctx: &Ctx, artists: &[String]) -> Vec<Value> {
-    let mut handles = Vec::new();
-    for name in artists.iter().take(14) {
-        let client = ctx.client.clone();
-        let name = name.replace(" - Topic", "").trim().to_string();
+fn norm_artist_name(s: &str) -> String {
+    s.to_lowercase()
+        .replace('ё', "е")
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn clean_itunes_release(it: &Value, fallback_artist: &str) -> Option<Value> {
+    if text(it.get("wrapperType")) != "collection" {
+        return None;
+    }
+    let raw_title = text(it.get("collectionName")).trim().to_string();
+    let raw_date = text(it.get("releaseDate")).trim();
+    if raw_title.is_empty() || raw_date.starts_with("0000") {
+        return None;
+    }
+    let Some(date_slice) = raw_date.get(..10) else {
+        return None;
+    };
+    let date = date_slice.to_string();
+    let cover = text(it.get("artworkUrl100")).replace("100x100", "600x600");
+    if cover.is_empty() {
+        return None;
+    }
+    let lower = raw_title.to_ascii_lowercase();
+    let track_count = it.get("trackCount").and_then(Value::as_u64).unwrap_or(0);
+    let (title, record_type) = if lower.ends_with(" - single") {
+        let end = raw_title.len().saturating_sub(9);
+        (raw_title.get(..end).unwrap_or(&raw_title).trim().to_string(), "single")
+    } else if lower.ends_with(" - ep") {
+        let end = raw_title.len().saturating_sub(5);
+        (raw_title.get(..end).unwrap_or(&raw_title).trim().to_string(), "ep")
+    } else if track_count > 0 && track_count <= 3 {
+        (raw_title, "single")
+    } else if track_count > 3 && track_count <= 6 {
+        (raw_title, "ep")
+    } else {
+        (raw_title, "album")
+    };
+    if title.is_empty() {
+        return None;
+    }
+    let artist = {
+        let a = text(it.get("artistName")).trim();
+        if a.is_empty() { fallback_artist.to_string() } else { a.to_string() }
+    };
+    Some(json!({
+        "id": it.get("collectionId").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default(),
+        "title": title,
+        "artist": artist,
+        "cover": cover,
+        "year": date.chars().take(4).collect::<String>(),
+        "releaseDate": date,
+        "recordType": record_type,
+        "trackCount": track_count,
+        "source": "itunes"
+    }))
+}
+
+async fn itunes_artist_releases(client: &reqwest::Client, name: &str, want: &str) -> Vec<Value> {
+    let search = format!(
+        "https://itunes.apple.com/search?term={}&entity=musicArtist&limit=5",
+        urlencode(name)
+    );
+    let Ok(resp) = client.get(search).timeout(Duration::from_secs(8)).send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(root) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(hit) = root
+        .get("results")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|a| norm_artist_name(text(a.get("artistName"))) == want))
+    else {
+        return Vec::new();
+    };
+    let Some(artist_id) = hit.get("artistId").and_then(Value::as_u64) else {
+        return Vec::new();
+    };
+    let display = text(hit.get("artistName")).trim().to_string();
+    let lookup = format!("https://itunes.apple.com/lookup?id={artist_id}&entity=album&limit=60");
+    let Ok(lresp) = client.get(lookup).timeout(Duration::from_secs(8)).send().await else {
+        return Vec::new();
+    };
+    if !lresp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(lroot) = lresp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for it in lroot.get("results").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let Some(rel) = clean_itunes_release(&it, &display) else { continue };
+        let key = norm_artist_name(text(rel.get("title")));
+        if !key.is_empty() && seen.insert(key) {
+            out.push(rel);
+        }
+    }
+    out.sort_by(|a, b| text(b.get("releaseDate")).cmp(text(a.get("releaseDate"))));
+    out.truncate(3);
+    out
+}
+
+async fn deezer_artist_releases(client: &reqwest::Client, name: &str, want: &str) -> Vec<Value> {
+    let search = format!("https://api.deezer.com/search/artist?q={}&limit=5", urlencode(name));
+    let Ok(resp) = client.get(search).timeout(Duration::from_secs(6)).send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(root) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(hit) = root
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|a| norm_artist_name(text(a.get("name"))) == want))
+    else {
+        return Vec::new();
+    };
+    let Some(id) = hit.get("id").and_then(Value::as_u64) else {
+        return Vec::new();
+    };
+    let display = text(hit.get("name")).to_string();
+    let url = format!("https://api.deezer.com/artist/{id}/albums?limit=100");
+    let Ok(aresp) = client.get(url).timeout(Duration::from_secs(6)).send().await else {
+        return Vec::new();
+    };
+    if !aresp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(v) = aresp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for it in v.get("data").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let title = text(it.get("title")).to_string();
+        let date = text(it.get("release_date")).to_string();
+        let key = norm_artist_name(&title);
+        if title.is_empty() || date.len() < 4 || date.starts_with("0000") || !seen.insert(key) {
+            continue;
+        }
+        let cover = ["cover_xl", "cover_big", "cover_medium"]
+            .iter()
+            .map(|k| text(it.get(*k)))
+            .find(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string();
+        if cover.is_empty() {
+            continue;
+        }
+        out.push(json!({
+            "id": it.get("id").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default(),
+            "title": title, "artist": display, "cover": cover,
+            "year": date.chars().take(4).collect::<String>(), "releaseDate": date,
+            "recordType": text(it.get("record_type")), "source": "deezer"
+        }));
+    }
+    out.sort_by(|a, b| text(b.get("releaseDate")).cmp(text(a.get("releaseDate"))));
+    out.truncate(3);
+    out
+}
+
+/// Newest releases of the given artists (up to three per artist), newest first.
+/// Uses iTunes Search API first (reliable worldwide) and falls back to Deezer if needed.
+pub async fn new_releases(ctx: &Ctx, artists: &[String], force_refresh: bool) -> Vec<Value> {
+    const REL_TTL: Duration = Duration::from_secs(2 * 3600);
+    let mut seen_artists = std::collections::HashSet::new();
+    let mut cached_all: Vec<Value> = Vec::new();
+    let mut todo: Vec<(String, String, String)> = Vec::new();
+
+    for raw in artists.iter() {
+        let name = raw.replace(" - Topic", "").trim().to_string();
         if name.is_empty() {
             continue;
         }
-        handles.push(tauri::async_runtime::spawn(async move {
-            let want: String = name.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-            let search = format!("https://api.deezer.com/search/artist?q={}&limit=5", urlencode(&name));
-            let root: Value = client.get(search).timeout(Duration::from_secs(8)).send().await.ok()?.json().await.ok()?;
-            let hit = root.get("data").and_then(Value::as_array)?.iter().find(|a| {
-                let got: String = text(a.get("name")).to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-                got == want
-            })?;
-            let id = hit.get("id").and_then(Value::as_u64)?;
-            let display = text(hit.get("name")).to_string();
-            let url = format!("https://api.deezer.com/artist/{id}/albums?limit=25");
-            let v: Value = client.get(url).timeout(Duration::from_secs(8)).send().await.ok()?.json().await.ok()?;
-            let mut out: Vec<Value> = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            for it in v.get("data").and_then(Value::as_array).cloned().unwrap_or_default() {
-                let title = text(it.get("title")).to_string();
-                let date = text(it.get("release_date")).to_string();
-                let key: String = title.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-                if title.is_empty() || date.is_empty() || !seen.insert(key) {
-                    continue;
-                }
-                let cover = ["cover_xl", "cover_big", "cover_medium"].iter().map(|k| text(it.get(*k))).find(|s| !s.is_empty()).unwrap_or("").to_string();
-                out.push(json!({
-                    "id": it.get("id").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default(),
-                    "title": title, "artist": display, "cover": cover,
-                    "year": date.chars().take(4).collect::<String>(), "releaseDate": date,
-                    "recordType": text(it.get("record_type")), "source": "deezer"
-                }));
+        let want = norm_artist_name(&name);
+        if want.is_empty() || !seen_artists.insert(want.clone()) {
+            continue;
+        }
+        if seen_artists.len() > 14 {
+            break;
+        }
+        let cache_key = format!("newrel:{want}");
+        if !force_refresh {
+            let hit = ctx
+                .search_cache
+                .lock()
+                .unwrap()
+                .get(&cache_key)
+                .filter(|(t, _)| t.elapsed() < REL_TTL)
+                .map(|(_, v)| v.clone());
+            if let Some(list) = hit {
+                cached_all.extend(list);
+                continue;
             }
-            out.sort_by(|a, b| text(b.get("releaseDate")).cmp(text(a.get("releaseDate"))));
-            out.truncate(3);
-            Some(out)
-        }));
+        }
+        todo.push((cache_key, name, want));
     }
-    let mut all: Vec<Value> = Vec::new();
-    for h in handles {
-        if let Ok(Some(list)) = h.await {
-            all.extend(list);
+
+    let mut all: Vec<Value> = cached_all;
+    // Fetch in small parallel chunks so we stay fast without triggering upstream rate limits.
+    for chunk in todo.chunks(4) {
+        let mut handles = Vec::with_capacity(chunk.len());
+        for (cache_key, name, want) in chunk {
+            let client = ctx.client.clone();
+            let cache_key = cache_key.clone();
+            let name = name.clone();
+            let want = want.clone();
+            handles.push((
+                cache_key,
+                tauri::async_runtime::spawn(async move {
+                    let mut list = itunes_artist_releases(&client, &name, &want).await;
+                    if list.is_empty() {
+                        list = deezer_artist_releases(&client, &name, &want).await;
+                    }
+                    list
+                }),
+            ));
+        }
+        for (cache_key, h) in handles {
+            if let Ok(list) = h.await {
+                if !list.is_empty() {
+                    ctx.search_cache.lock().unwrap().insert(cache_key, (Instant::now(), list.clone()));
+                    all.extend(list);
+                }
+            }
         }
     }
+
+    let mut dedup = std::collections::HashSet::new();
     all.sort_by(|a, b| text(b.get("releaseDate")).cmp(text(a.get("releaseDate"))));
+    all.retain(|it| {
+        let k = format!(
+            "{}:{}",
+            norm_artist_name(text(it.get("artist"))),
+            norm_artist_name(text(it.get("title")))
+        );
+        dedup.insert(k)
+    });
     all
 }
 
@@ -1656,4 +1858,34 @@ pub async fn top_moment(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str) -> Val
     all.insert(key, json!({ "time": time, "views": views }));
     let _ = std::fs::write(moments_path(ctx), Value::Object(all).to_string());
     json!({ "success": true, "time": time, "views": views })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_itunes_release_handles_unicode_safely() {
+        let bad_date = json!({
+            "wrapperType": "collection",
+            "collectionName": "Ночь - Single",
+            "releaseDate": "2026-абвгдеёж",
+            "artworkUrl100": "https://example.com/100x100.jpg"
+        });
+        assert!(clean_itunes_release(&bad_date, "Artist").is_none());
+
+        let good = json!({
+            "wrapperType": "collection",
+            "collectionId": 42,
+            "collectionName": "Трек - Single",
+            "artistName": "Артист",
+            "releaseDate": "2026-12-01T00:00:00Z",
+            "artworkUrl100": "https://example.com/100x100.jpg",
+            "trackCount": 1
+        });
+        let rel = clean_itunes_release(&good, "Fallback").expect("valid release");
+        assert_eq!(rel["title"], "Трек");
+        assert_eq!(rel["recordType"], "single");
+        assert_eq!(rel["releaseDate"], "2026-12-01");
+    }
 }

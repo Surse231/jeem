@@ -19,6 +19,7 @@ window.JEEM_RU_DICT = Object.assign(window.JEEM_RU_DICT || {}, {
   "Title": "Название",
   "Album": "Альбом",
   "Plays": "Прослушивания",
+  "Reverse order": "Обратный порядок",
   "Date added": "Дата добавления",
   "No favorite tracks yet. Click the heart icon on any song to save it.": "Пока нет любимых треков. Нажмите на сердечко у любой песни, чтобы сохранить её.",
   "Recommended for you": "Рекомендуем вам",

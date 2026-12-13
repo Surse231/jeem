@@ -4,6 +4,10 @@ A free music player for Windows. Search and play music from YouTube Music, YouTu
 
 Website: [surse231.github.io/jeem](https://surse231.github.io/jeem/)
 
+## Jeem 0.6.5 · The Community Update
+
+Find friends by nickname or public code, message them privately and opt into monthly and all-time listening charts. The new home brings together an interactive Wave, continuous mixes and personal recommendations. [See what changed in 0.6.5](CHANGELOG.md).
+
 ## Features
 
 - One search across YouTube Music, YouTube and SoundCloud
@@ -14,6 +18,7 @@ Website: [surse231.github.io/jeem](https://surse231.github.io/jeem/)
 - 10-band equalizer with presets
 - Themes, accent colours and custom CSS
 - Optional Google Drive sync and Last.fm scrobbling
+- Optional community profiles, friend requests and private chats
 - Automatic updates
 
 ## Download

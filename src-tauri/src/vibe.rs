@@ -126,6 +126,10 @@ fn keyword(settings: &Value, russian: bool) -> Option<String> {
         "activity",
         &[
             ("wake", "morning", "доброе утро"),
+            ("morning", "morning coffee indie", "доброе утро музыка"),
+            ("day", "daytime chill hits", "дневной ритм музыка"),
+            ("evening", "evening chill vibe", "вечерняя музыка"),
+            ("night", "late night drive", "ночной драйв"),
             ("commute", "road trip", "в дорогу"),
             ("work", "focus", "для работы"),
             ("workout", "workout", "тренировка"),
@@ -205,6 +209,98 @@ fn views_of(t: &Value) -> f64 {
     num.replace(',', "").parse::<f64>().unwrap_or(0.0) * mult
 }
 
+async fn recommend_similar_artist(
+    ctx: &Arc<Ctx>,
+    artist: &str,
+    seed_track_id: &str,
+    avoid_ids: &HashSet<String>,
+    avoid_artists: &HashSet<String>,
+    avoid_keys: &HashSet<String>,
+    limit: usize,
+) -> Vec<Value> {
+    let mut rng = Rng::new();
+    let clean_artist = artist.split([',', '&', ';']).next().unwrap_or(artist).trim();
+    if clean_artist.is_empty() {
+        return Vec::new();
+    }
+    let yt_seed = if is_youtube_id(seed_track_id) { seed_track_id.to_string() } else { String::new() };
+    let (dz_tracks, yt_tracks) = tokio::join!(
+        artist_radio(ctx, clean_artist, true),
+        async {
+            if yt_seed.is_empty() { Vec::new() } else { ytm::yt_radio(ctx, &yt_seed).await }
+        }
+    );
+
+    let seed_norm = norm(clean_artist);
+    let mut mixed: Vec<Value> = Vec::new();
+    let max_len = dz_tracks.len().max(yt_tracks.len());
+    for i in 0..max_len {
+        if let Some(t) = yt_tracks.get(i) {
+            mixed.push(t.clone());
+        }
+        if let Some(t) = dz_tracks.get(i) {
+            mixed.push(t.clone());
+        }
+    }
+
+    // Light shuffle inside small windows so order stays relevant yet fresh on refresh.
+    for chunk in mixed.chunks_mut(6) {
+        rng.shuffle(chunk);
+    }
+
+    let mut out: Vec<Value> = Vec::new();
+    let mut deferred_same: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut per_artist: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for t in mixed {
+        if out.len() >= limit + 6 {
+            break;
+        }
+        let id = s(t.get("id")).to_lowercase();
+        let title = s(t.get("title"));
+        let art = s(t.get("artist"));
+        if title.is_empty() || art.is_empty() {
+            continue;
+        }
+        if (!seed_track_id.is_empty() && id == seed_track_id.to_lowercase())
+            || avoid_ids.contains(&id)
+            || avoid_keys.contains(&track_key(art, title))
+        {
+            continue;
+        }
+        let first = norm(art.split([',', '&', ';']).next().unwrap_or(art));
+        if first != seed_norm && avoid_artists.contains(&first) {
+            continue;
+        }
+        if !seen.insert(loose_key(art, title)) {
+            continue;
+        }
+        // Keep the stream focused on similar artists rather than flooding it with the seed artist alone.
+        if first == seed_norm {
+            if deferred_same.len() < 3 {
+                deferred_same.push(t);
+            }
+            continue;
+        }
+        let cnt = per_artist.entry(first).or_insert(0);
+        if *cnt >= 2 {
+            continue;
+        }
+        *cnt += 1;
+        out.push(t);
+    }
+
+    for (i, t) in deferred_same.into_iter().enumerate() {
+        let pos = ((i + 1) * 4).min(out.len());
+        out.insert(pos, t);
+    }
+
+    let mut confirmed = ytm::confirm_tracks(ctx, out).await;
+    confirmed.truncate(limit);
+    confirmed
+}
+
 pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value> {
     let mut rng = Rng::new();
     let settings = body.get("settings").cloned().unwrap_or(Value::Null);
@@ -224,6 +320,15 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
             format!("{}::{}", norm(it.next().unwrap_or("")), norm(it.next().unwrap_or("")))
         })
         .collect();
+
+    let sim_artist = s(body.get("similarArtist")).trim();
+    if !sim_artist.is_empty() {
+        let sim_track_id = s(body.get("similarTrackId")).trim();
+        let sim = recommend_similar_artist(ctx, sim_artist, sim_track_id, &avoid_ids, &avoid_artists, &avoid_keys, limit).await;
+        if !sim.is_empty() {
+            return sim;
+        }
+    }
     let known: HashSet<String> = if familiarity == "unknown" {
         list("/knownArtists").iter().map(|a| norm(a)).collect()
     } else {
@@ -571,4 +676,18 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
     let mut out = ytm::confirm_tracks(ctx, out).await;
     out.truncate(limit);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyword_supports_time_of_day_in_ru_and_en() {
+        assert_eq!(keyword(&json!({ "activity": "morning" }), true).as_deref(), Some("доброе утро музыка"));
+        assert_eq!(keyword(&json!({ "activity": "day" }), true).as_deref(), Some("дневной ритм музыка"));
+        assert_eq!(keyword(&json!({ "activity": "evening" }), true).as_deref(), Some("вечерняя музыка"));
+        assert_eq!(keyword(&json!({ "activity": "night" }), true).as_deref(), Some("ночной драйв"));
+        assert_eq!(keyword(&json!({ "activity": "night" }), false).as_deref(), Some("late night drive"));
+    }
 }

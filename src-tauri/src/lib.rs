@@ -4,6 +4,7 @@ mod cache;
 mod catalog;
 mod discord;
 mod google;
+mod identity;
 mod gsync;
 mod download;
 mod extras;

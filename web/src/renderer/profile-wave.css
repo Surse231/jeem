@@ -1,0 +1,120 @@
+#view-profile {
+  container: profile / inline-size;
+  --pw-gutter: clamp(12px, 2.2vw, 28px);
+  --pw-line: color-mix(in srgb, var(--ui-text) 11%, transparent);
+  color: var(--ui-text);
+}
+#profile-banner {
+  height: clamp(112px, 16cqi, 196px);
+  border-radius: var(--ui-radius);
+}
+#profile-banner:not(.has-img) {
+  background-image: radial-gradient(ellipse at 80% 8%, color-mix(in srgb, var(--ui-accent) 44%, transparent), transparent 65%),
+    linear-gradient(112deg, var(--acc-c2, #282438), var(--acc-c1, #594498));
+}
+.pw-lines { width: 100%; height: 100%; stroke: #ffffff47; stroke-width: 1.2; fill: none }
+#profile-banner.has-img .pw-lines { display: none }
+#profile-banner .profile-banner-actions { opacity: 1; top: 12px; right: 12px }
+#view-profile .profile-head { padding: 0 var(--pw-gutter); margin-top: -44px; gap: 16px; align-items: flex-end }
+#profile-avatar { width: 106px; height: 106px; padding: 0; border: 4px solid var(--ui-base); box-sizing: border-box }
+#profile-avatar::before { font-size: 42px }
+#profile-nick { flex: 1; color: inherit; font-size: clamp(22px, 3.4cqi, 38px); padding: 0; margin: 0 0 5px; text-overflow: ellipsis }
+#profile-google { pointer-events: auto; padding: 0; max-width: 52%; justify-content: flex-end; gap: 6px; margin-bottom: 5px }
+#profile-google .profile-google-badge { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--ui-hover) }
+#profile-google .profile-google-signin { font-size: 13px; min-height: 34px; padding: 4px 12px }
+#profile-columns:not(.hidden) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px clamp(24px, 4cqi, 58px);
+  padding: 22px var(--pw-gutter) 42px;
+  align-items: start;
+}
+#profile-columns > div { min-width: 0 }
+#profile-stats {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.5fr);
+  gap: 6px;
+  background: color-mix(in srgb, var(--ui-accent) 6%, var(--ui-panel));
+  border-radius: var(--ui-radius);
+  padding: 10px;
+}
+#profile-stats:empty { display: none }
+.pw-start { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px }
+.pw-start .pw-info { flex: 1 1 220px; gap: 6px }
+.pw-start .pw-info > * { white-space: normal; line-height: 1.4 }
+.pw-start .pw-info > strong { font-size: 18px }
+#profile-stats .pw-start .pw-all { color: var(--ui-accent); background: var(--ui-hover); padding-inline: 12px }
+#profile-stats:not(:has(.pw-featured)) { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+#profile-columns button { color: inherit; font: inherit; cursor: pointer; border: 0; background: none; text-align: left; transition: background-color .15s }
+#profile-columns button:hover, #view-profile .top-artist-row:hover { background: var(--ui-hover) }
+.pw-metric {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px clamp(6px, 1.2cqi, 20px);
+  border-radius: calc(var(--ui-radius) * .7);
+}
+.pw-label, .pw-podcasts, .pw-info > span { font-size: 13px; font-weight: 500; color: var(--ui-muted) }
+.pw-metric strong { font-size: clamp(18px, 2.4cqi, 30px); font-variant-numeric: tabular-nums; line-height: 1.15; overflow-wrap: anywhere }
+button.pw-metric .pw-label::after { content: '›'; margin-left: 6px; color: var(--ui-accent) }
+.pw-podcasts { grid-column: 1 / -1; display: flex; gap: 6px 24px; flex-wrap: wrap; padding: 8px 12px }
+.pw-podcasts:not(:first-child) { border-top: 1px solid var(--pw-line) }
+.pw-heading { display: flex; gap: 8px; align-items: center; justify-content: space-between; min-height: 34px; margin-bottom: 10px }
+.pw-heading .profile-section-title { font-size: clamp(18px, 2cqi, 23px); margin: 0; text-wrap: balance }
+#profile-columns .pw-all { color: var(--ui-muted); padding: 8px; font-size: 13px; white-space: nowrap; border-radius: 8px }
+#profile-top-artists, #profile-subpage-list { gap: 0; max-width: none }
+#view-profile .top-artist-row, .pw-song {
+  display: flex;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 8px;
+  border-radius: calc(var(--ui-radius) * .7);
+}
+#view-profile .top-artist-rank { flex: none; width: 18px; font-size: 13px; color: var(--ui-muted) }
+#view-profile .top-artist-avatar, #profile-columns .ui-cover, .pw-cover { width: 44px; height: 44px; flex: none }
+#view-profile .top-artist-bar { background: var(--pw-line); height: 3px }
+#view-profile .top-artist-time { font-size: 13px }
+#view-profile .top-artist-name, .pw-info > strong { font-size: 15px; font-weight: 600 }
+.pw-info { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 3px }
+.pw-info > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.pw-info > .pw-label { color: var(--ui-accent); font-size: 12px }
+.pw-cover, #profile-columns .ui-cover { border-radius: calc(var(--ui-radius) * .55); overflow: hidden; background: var(--ui-hover) }
+.pw-cover { position: relative; display: grid; place-items: center; color: var(--ui-muted) }
+.pw-cover img { position: absolute; width: 100%; height: 100%; object-fit: cover }
+.pw-cover:empty::before { content: '♪'; font-size: 21px }
+.pw-song:is(:hover, :focus-visible) .pw-cover::after, .pw-featured .pw-cover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: center / 22px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='white' d='M6 3v18l15-9Z'/%3E%3C/svg%3E") #0007;
+}
+.pw-featured .pw-cover { height: 54px; width: 54px }
+.pw-featured .pw-cover:empty::before { content: none }
+.pw-empty, #profile-top-artists .empty-hint { text-align: left; margin: 0; padding: 12px 0; font-size: 14px; line-height: 1.5; color: var(--ui-muted) }
+#profile-subpage { padding-inline: var(--pw-gutter) }
+@container profile (max-width: 860px) {
+  #profile-stats { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+  .pw-featured { grid-column: 1 / -1 }
+  #view-profile .profile-head { flex-wrap: wrap; row-gap: 8px }
+  #profile-google { flex-basis: 100%; max-width: 100%; justify-content: flex-start; margin: 0 }
+}
+@container profile (max-width: 680px) {
+  #profile-columns:not(.hidden) { grid-template-columns: minmax(0, 1fr); gap: 22px; padding-inline: 4px }
+  #view-profile .profile-head { padding-inline: 8px; margin-top: -36px }
+  #profile-avatar { width: 86px; height: 86px }
+  #profile-avatar::before { font-size: 32px }
+  #profile-nick { margin-bottom: 6px }
+  .pw-metric { justify-content: space-between }
+}
+@container profile (max-width: 420px) {
+  #profile-stats, #profile-stats:not(:has(.pw-featured)) { grid-template-columns: minmax(0, 1fr) }
+  .pw-metric { flex-direction: row; align-items: center; flex-wrap: wrap; padding: 6px }
+  #view-profile .top-artist-row, .pw-song { gap: 8px; padding-inline: 3px }
+}

@@ -1,0 +1,216 @@
+/* Menu surfaces follow the existing palette without changing the player or artwork. */
+:is(#view-settings,.audio-menu-card,.jeem-ctx-menu,.m3-dropdown-menu,.ui-dialog,.modal-backdrop) {
+  --menu-bg:var(--md-sys-color-surface-container-low-solid,var(--ui-panel));
+  --menu-card:var(--md-sys-color-surface-container-solid,var(--ui-panel));
+  --menu-line:color-mix(in srgb,var(--ui-text) 9%,transparent);
+  --menu-tint:color-mix(in srgb,var(--ui-accent) 13%,transparent);
+  --menu-radius:clamp(8px,var(--ui-radius),16px);
+}
+body #view-settings .settings-view,
+body .settings-card.audio-menu-card,
+body .modal-backdrop .settings-card.audio-menu-card {
+  background:var(--menu-bg)!important;
+  border:1px solid var(--menu-line)!important;
+  border-radius:calc(var(--menu-radius) + 6px)!important;
+  box-shadow:0 20px 80px #0004,0 3px 12px #0002!important;
+  color:var(--ui-text);
+}
+#view-settings .settings-layout #settings-nav {
+  flex:0 0 clamp(212px,23vw,268px)!important; padding:20px 14px 14px!important; gap:5px!important;
+  background:color-mix(in srgb,var(--ui-text) 3%,var(--menu-bg))!important;
+  border-right:1px solid var(--menu-line); overflow:auto; scrollbar-width:thin;
+}
+#view-settings #settings-nav .settings-search-box {
+  margin:0 0 14px!important; background:var(--menu-bg)!important; border:1px solid var(--menu-line);
+  border-radius:12px!important; min-height:40px;
+}
+#view-settings #settings-nav .settings-search-box:focus-within { border-color:var(--ui-accent) }
+#view-settings .settings-layout #settings-nav .settings-nav-btn {
+  min-height:44px!important; height:auto!important; gap:13px!important; padding:11px 14px!important;
+  border-radius:11px!important; color:var(--ui-muted)!important;
+  font-size:calc(15px * var(--font-scale,1))!important;
+  text-align:start; white-space:normal!important; line-height:1.25;
+}
+#view-settings .settings-layout #settings-nav .settings-nav-btn.active {
+  background:var(--menu-tint)!important; color:var(--ui-accent)!important;
+  box-shadow:inset 3px 0 0 var(--ui-accent)!important;
+}
+#view-settings .settings-layout #settings-nav .settings-nav-btn.active::after { display:none!important }
+#view-settings .settings-layout #settings-nav .settings-nav-btn.active svg { color:inherit!important }
+#view-settings #settings-nav #settings-nav-account {
+  border:1px solid var(--menu-line); background:var(--menu-card)!important; margin-top:auto!important;
+  box-shadow:0 -6px 12px var(--menu-bg);
+}
+#view-settings .settings-layout .settings-pane { padding:22px clamp(20px,3vw,44px) 40px!important; min-width:0; scrollbar-width:thin }
+#view-settings .settings-sec-header { padding-right:48px; align-items:center; gap:12px; flex-wrap:wrap }
+#view-settings .settings-sec-heading { font-size:clamp(24px,2.4vw,34px); letter-spacing:-.035em; font-weight:750; line-height:1.12 }
+#view-settings .settings-sec-header button { font-size:12px; border:0!important; background:transparent!important; color:var(--ui-muted); gap:6px; padding:6px 9px!important }
+#view-settings .settings-sec-header button:hover { color:var(--ui-accent); background:var(--menu-tint)!important }
+#view-settings .settings-subtabs { gap:16px; border-bottom:1px solid var(--menu-line); padding:0; margin:0 0 18px; flex-wrap:wrap; row-gap:2px }
+#view-settings .settings-subtabs .settings-subtab-btn {
+  background:none!important; color:var(--ui-muted)!important; border:0!important;
+  border-radius:0!important; font-weight:600; font-size:14px; padding:11px 3px;
+}
+#view-settings .settings-subtabs .settings-subtab-btn.active { color:var(--ui-accent)!important; box-shadow:inset 0 -2px var(--ui-accent)!important }
+#view-settings .settings-group-label { margin:24px 4px 9px; color:var(--ui-muted); font-size:13px; font-weight:650; letter-spacing:.015em }
+#view-settings .settings-pane .m3-group { gap:1px!important; margin:0 0 14px; border-radius:var(--menu-radius) }
+#view-settings .settings-pane .m3-group > .setting-item {
+  background:var(--menu-card)!important; border-radius:3px!important; padding:15px 17px!important; margin:0!important;
+}
+#view-settings .settings-pane .m3-group > .setting-item:first-child { border-start-start-radius:var(--menu-radius)!important; border-start-end-radius:var(--menu-radius)!important }
+#view-settings .settings-pane .m3-group > .setting-item:last-child { border-end-start-radius:var(--menu-radius)!important; border-end-end-radius:var(--menu-radius)!important }
+#view-settings .settings-pane .setting-name { font-weight:600; line-height:1.35 }
+#view-settings .settings-pane .setting-hint { color:var(--ui-muted); line-height:1.43 }
+#view-settings .settings-pane :is(.m3-dropdown-trigger,.theme-mode-toggle,.ui-choice) { border-radius:10px!important }
+#view-settings .settings-pane .ui-choice[aria-pressed=true] { background:var(--menu-tint)!important; box-shadow:0 0 0 1px var(--ui-accent) inset }
+#view-settings .settings-pane .setting-value,body .audio-menu-card .setting-value {
+  font-variant-numeric:tabular-nums; font-weight:650; background:var(--menu-tint); color:var(--ui-accent);
+  padding:4px 8px; border-radius:7px; white-space:nowrap; line-height:1.2;
+}
+
+/* Shared transport editor for docked and floating modes. */
+body .settings-card.audio-menu-card,body .modal-backdrop .settings-card.audio-menu-card {
+  width:min(674px,94vw)!important; height:min(586px,90vh)!important; max-height:90vh!important;
+  padding:18px!important; box-sizing:border-box; gap:12px!important;
+}
+body:not(.mini) .settings-card.audio-menu-card.connected-editor {
+  width:min(610px,calc(100vw - 48px))!important; height:min(530px,calc(100vh - 144px))!important;
+  right:clamp(18px,4vw,72px)!important; bottom:108px!important; overflow:hidden!important;
+}
+body .audio-menu-card.connected-editor::before,body .audio-menu-card.connected-editor::after { display:none!important }
+body .audio-menu-card .settings-card-header { margin:0!important; padding:0 0 0 5px!important; min-height:34px; border:none!important }
+body .audio-menu-card .settings-title-group h3 { font-size:23px!important; font-weight:730; letter-spacing:-.025em }
+body .audio-menu-card .settings-title-group svg { color:var(--ui-accent) }
+body .audio-menu-card .audio-modal-layout { flex-direction:column!important; gap:12px!important; min-height:0 }
+body .audio-menu-card .audio-modal-layout #audio-tabs {
+  display:grid!important; grid-template-columns:repeat(3,minmax(0,1fr)); flex:none!important;
+  width:100%!important; gap:4px!important; padding:4px!important; margin:0!important;
+  background:color-mix(in srgb,var(--ui-text) 5%,transparent); border-radius:14px!important; box-sizing:border-box;
+}
+body .audio-menu-card #audio-tabs .audio-tab {
+  display:flex!important; justify-content:flex-start!important; gap:8px!important; width:100%!important;
+  min-width:0; min-height:36px!important; height:auto!important; border-radius:10px!important;
+  padding:8px 10px!important; font-size:calc(13px * var(--font-scale,1))!important;
+  font-weight:600; line-height:1.2; color:var(--ui-muted)!important; white-space:normal!important;
+}
+body .audio-menu-card #audio-tabs .audio-tab::after { inset:0 }
+body .audio-menu-card #audio-tabs .audio-tab:hover { color:var(--ui-text)!important; background:var(--menu-line)!important }
+body .audio-menu-card #audio-tabs .audio-tab.active { background:var(--menu-bg)!important; color:var(--ui-accent)!important; box-shadow:0 1px 4px #0002!important }
+body .audio-menu-card #audio-tabs .audio-tab.active * { color:inherit!important }
+:is(#view-settings .settings-pane,#settings-nav,.audio-menu-card .audio-settings-body) {
+  scrollbar-color:color-mix(in srgb,var(--ui-text) 24%,transparent) transparent;
+}
+body .audio-menu-card .audio-panel .eq-row {
+  grid-template-columns:6em minmax(0,1fr) 4em; gap:8px; padding:7px 12px;
+  background:var(--menu-card); border-radius:10px;
+}
+.audio-menu-card .eq-name { overflow-wrap:anywhere }
+.audio-menu-card .eq-row > :is(input,.sl) { min-width:0; width:100% }
+.audio-menu-card .eq-section-10band { margin-top:4px; padding-top:6px }
+.audio-menu-card .eq-section-10band button::after { inset:0 }
+.audio-menu-card .eq-presets { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:24px }
+.audio-menu-card .eq-preset-chip {
+  background:var(--menu-card); color:var(--ui-text); border:1px solid var(--menu-line);
+  font:inherit; font-size:calc(13px * var(--font-scale,1)); border-radius:8px;
+  padding:6px 10px; cursor:pointer;
+}
+.audio-menu-card .eq-preset-chip:hover { background:var(--menu-line) }
+.audio-menu-card .eq-preset-chip.active { color:var(--ui-accent); background:var(--menu-tint); border-color:currentColor }
+body .audio-menu-card .audio-modal-layout .audio-settings-body {
+  padding:0 3px 8px!important; margin:0!important; width:100%!important; flex:1 1 auto!important;
+  min-height:0; overflow-y:auto!important; overflow-x:hidden!important; scrollbar-width:thin;
+}
+body .audio-menu-card .audio-settings-body .audio-panel { padding:0!important; gap:8px!important }
+body .audio-menu-card .audio-settings-body .audio-panel.active[data-audio-panel=tempo] {
+  display:grid!important; grid-template-columns:repeat(2,minmax(0,1fr)); align-content:start; gap:10px!important;
+}
+body .audio-menu-card .audio-panel .setting-item {
+  padding:14px!important; border-radius:var(--menu-radius)!important; margin:0!important;
+  background:var(--menu-card)!important; min-width:0;
+}
+body .audio-menu-card [data-audio-panel=tempo] .setting-item { display:flex; flex-direction:column; justify-content:center; gap:18px; min-height:105px }
+body .audio-menu-card .setting-item-top { align-items:center; gap:6px }
+body .audio-menu-card .setting-name { font-size:calc(14px * var(--font-scale,1)); font-weight:620; white-space:normal }
+body .audio-menu-card .setting-value { font-size:12px }
+body .audio-menu-card .setting-item input[type=range] { max-width:100% }
+body .audio-menu-card .preset-chip { border-radius:9px!important }
+body .audio-menu-card .setting-item:focus-within { box-shadow:inset 0 0 0 1px var(--ui-accent) }
+@media(max-height:670px) {
+  body .audio-menu-card #audio-tabs .audio-tab { padding:5px 8px!important; min-height:32px!important }
+  body .audio-menu-card [data-audio-panel=tempo] .setting-item { min-height:86px; gap:10px; padding:10px!important }
+}
+@media(max-width:580px) {
+  body .audio-menu-card .audio-modal-layout #audio-tabs { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  body .audio-menu-card .audio-settings-body .audio-panel.active[data-audio-panel=tempo] { grid-template-columns:1fr }
+}
+
+/* Keep the native input's 28px hit area around the fine track. */
+@property --jeem-wave-progress {
+  syntax:"<number>";
+  inherits:true;
+  initial-value:0;
+}
+:is(#view-settings,.audio-menu-card) .sl {
+  --jeem-wave-progress:var(--wave-drag,var(--v));
+  --slider-track:color-mix(in srgb,var(--ui-text) 32%,transparent);
+}
+@media (prefers-reduced-motion:no-preference) {
+  html:not(.force-reduced-motion) body:not(.perf) :is(#view-settings,.audio-menu-card) .sl {
+    transition:--jeem-wave-progress 155ms cubic-bezier(.2,.65,.35,1);
+  }
+  html:not(.force-reduced-motion) body:not(.perf) :is(#view-settings,.audio-menu-card) .sl.wave-dragging {
+    transition:none;
+  }
+}
+:is(#view-settings,.audio-menu-card) .sl :is(.sl-active,.sl-inactive) {
+  top:7px; height:14px; border-radius:0;
+}
+:is(#view-settings,.audio-menu-card) .sl-active {
+  left:8px; width:calc(100% - 16px); background:var(--ui-accent);
+  clip-path:inset(0 calc(100% - 100% * var(--jeem-wave-progress)) 0 0);
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 14' preserveAspectRatio='none'%3E%3Cpath d='M0 7C5.33 1.67 10.67 1.67 16 7S26.67 12.33 32 7' fill='none' stroke='black' stroke-width='3'/%3E%3C/svg%3E") repeat-x left center / 12.5% 14px;
+}
+:is(#view-settings,.audio-menu-card) .sl-inactive {
+  width:calc((100% - 16px) * (1 - var(--jeem-wave-progress)) + 8px);
+  background:radial-gradient(circle,var(--slider-track) 1.6px,transparent 2px) left center / 8px 8px repeat-x;
+}
+.audio-menu-card .eq-band-range::-webkit-slider-thumb {
+  width:16px; height:16px; margin-top:6px; border-radius:5px; rotate:45deg;
+  background:var(--ui-accent); border:2px solid var(--menu-bg); box-shadow:0 0 0 1px var(--ui-accent);
+}
+:is(#view-settings,.audio-menu-card) .sl input[type=range]::-webkit-slider-thumb {
+  width:16px; height:16px; margin-top:6px; opacity:0; transition:none;
+}
+/* Interpolate one position, then derive both coordinates along the same eight waves. */
+:is(#view-settings,.audio-menu-card) .sl::after {
+  content:""; position:absolute; pointer-events:none; top:6px;
+  left:calc((100% - 16px) * var(--jeem-wave-progress));
+  translate:0 calc(-4px * sin(var(--jeem-wave-progress) * 8turn));
+  width:16px; height:16px; box-sizing:border-box; border-radius:50%;
+  background:var(--ui-accent); border:2px solid var(--menu-bg); box-shadow:0 0 0 1px var(--ui-accent);
+}
+.audio-menu-card .eq-band-range::-webkit-slider-thumb { margin-top:-6px }
+.audio-menu-card .eq-band-range::-webkit-slider-runnable-track { background:color-mix(in srgb,var(--ui-text) 18%,transparent) }
+:is(#view-settings,.audio-menu-card) .sl:is(:hover,:focus-within)::after,
+.audio-menu-card .eq-band-range:is(:hover,:focus-visible,:active)::-webkit-slider-thumb {
+  box-shadow:0 0 0 1px var(--ui-accent),0 0 0 6px var(--menu-tint);
+}
+body:has(.audio-menu-card.connected-editor:not(.connected-closing),#audio-settings-modal:not(.hidden)) #playbar #btn-open-settings {
+  color:var(--ui-accent); background:color-mix(in srgb,var(--ui-accent) 14%,transparent);
+}
+
+/* Secondary menus */
+body :is(.jeem-ctx-menu,.m3-dropdown-menu)::before { display:none!important }
+body :is(.jeem-ctx-menu,.m3-dropdown-menu),body .ui-dialog,
+body .modal-backdrop :is(.dialog-card,.modal-card) {
+  background:var(--menu-bg)!important; color:var(--ui-text);
+  border:1px solid var(--menu-line)!important; border-radius:var(--menu-radius)!important;
+  box-shadow:0 16px 44px #0003,0 2px 6px #0002!important;
+}
+body :is(.jeem-ctx-menu,.m3-dropdown-menu) :is(.jeem-ctx-item,.m3-dropdown-option) {
+  border-radius:8px!important; line-height:1.3; padding:10px 12px!important;
+}
+body :is(.jeem-ctx-menu,.m3-dropdown-menu) :is(.jeem-ctx-item,.m3-dropdown-option)::after { inset:0 }
+body .m3-dropdown-menu .m3-dropdown-option.selected { color:var(--ui-accent); box-shadow:inset 3px 0 var(--ui-accent) }
+body :is(.jeem-ctx-menu,.m3-dropdown-menu) .danger { color:var(--md-sys-color-error) }
+body :is(#view-settings,.audio-menu-card,.jeem-ctx-menu,.m3-dropdown-menu) button:focus-visible { outline:2px solid var(--ui-accent)!important; outline-offset:-2px!important }

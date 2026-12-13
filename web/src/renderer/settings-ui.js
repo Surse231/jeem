@@ -50,10 +50,11 @@
       'jeem_ui_lang', 'devsize_ui_scale', 'jeem_font_scale', 'jeem_tray_on_close',
       'jeem_perf_mode', 'jeem_adv_reduce_motion', 'jeem_search_pos', 'jeem_platform',
       'jeem_compact_engine_btns', 'jeem_hide_engine_btns', 'jeem_search_artists',
-      'jeem_home_layout', 'jeem_adv_classic_sidebar', 'jeem_sidebar_order', 'jeem_home_order',
+      'jeem_adv_classic_sidebar', 'jeem_sidebar_order', 'jeem_home_order',
       'jeem_adv_my_wave', 'jeem_adv_jump_back', 'jeem_show_albums',
     ],
     appearance: [
+      'jeem_ui_style', 'jeem_pause_custom', 'jeem_right_panel_width',
       'jeem_theme_mode', 'jeem_palette_style', 'jeem_theme_accent', 'jeem_theme_intensity',
       'jeem_theme_brightness', 'jeem_adv_intensity_bg', 'jeem_highlight_buttons',
       'jeem_adv_banners', 'jeem_adv_track_banners', 'jeem_banner_fit', 'jeem_banner_blur',
@@ -260,7 +261,6 @@
       byCtrl('btn-compact-engine-btns'),
       byCtrl('btn-hide-engine-btns'),
       byCtrl('btn-search-artists'),
-      byId('setting-home-layout'),
       byCtrl('btn-classic-sidebar'),
       byId('setting-sidebar-home-customizer'),
       byName('My Wave recommendations'),
@@ -277,6 +277,7 @@
     secAppearance.dataset.cat = 'appearance';
     secAppearance.appendChild(makeSectionHeader('Appearance', 'appearance'));
 
+    JeemUI.appearance(secAppearance, SECTION_RESET_KEYS.appearance);
     const appPanes = makeSubtabs(secAppearance, [
       { id: 'theme', label: 'Theme' },
       { id: 'bg', label: 'Background & Banners' },
@@ -285,7 +286,7 @@
     ]);
 
     const themeItems = [
-      byNameIn('theme', 'Theme mode'),
+      byId('ui-theme-mode'),
       byId('setting-palette-style'),
       byCtrl('settings-custom-color-input'),
       byCtrl('slider-theme-hue'),
@@ -582,6 +583,7 @@
   async function resetSectionToDefaults(cat) {
     const keys = SECTION_RESET_KEYS[cat];
     if (!keys || !keys.length) return;
+    if (cat === 'appearance') JeemUI.beforeReset();
     let defaults = {};
     try {
       const res = await fetch('defaults.json');
