@@ -270,9 +270,9 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
       <details><summary data-i18n="q1">Jeem правда бесплатный?</summary><p data-i18n="a1">Да. Ни рекламы, ни подписок, ни платных функций. Код открыт под лицензией MIT.</p></details>
       <details><summary data-i18n="q2">Windows пишет «Система Windows защитила ваш компьютер». Что делать?</summary><p data-i18n="a2">Установщик не подписан платным сертификатом, поэтому SmartScreen его не знает. Нажми «Подробнее» → «Выполнить в любом случае». Весь код открыт на GitHub — его можно проверить.</p></details>
       <details><summary data-i18n="q3">Откуда берётся музыка?</summary><p data-i18n="a3">Jeem ищет и воспроизводит музыку из открытых каталогов YouTube Music, YouTube и SoundCloud. Аккаунт в этих сервисах не нужен.</p></details>
-      <details><summary data-i18n="q4">Где хранятся мои данные?</summary><p data-i18n="a4h">Только у тебя на компьютере, в папке <code>%LOCALAPPDATA%\com.jeem.app</code>. Если включишь синхронизацию, копия попадёт в скрытую папку приложения на твоём Google Диске — больше никуда.</p></details>
+      <details><summary data-i18n="q4">Где хранятся мои данные?</summary><p data-i18n="a4h">Данные плеера хранятся на твоём компьютере, в папке <code>%LOCALAPPDATA%\com.jeem.app</code>. Если включишь синхронизацию, копия сохраняется в скрытой папке приложения на твоём Google Диске. Если создашь профиль сообщества, данные профиля, связи с друзьями и сообщения хранятся в Supabase. У чатов нет сквозного шифрования. Если включишь участие в рейтинге, передаются время и число прослушиваний, но не названия треков.</p></details>
       <details><summary data-i18n="q5">Как обновлять?</summary><p data-i18n="a5">Никак — Jeem сам проверяет обновления и предлагает установить новую версию.</p></details>
-      <details><summary data-i18n="q6">Как удалить Jeem полностью?</summary><p data-i18n="a6h">«Параметры» → «Приложения» → Jeem → «Удалить». Чтобы убрать и данные, удали папку <code>%LOCALAPPDATA%\com.jeem.app</code>.</p></details>
+      <details><summary data-i18n="q6">Как удалить Jeem и локальные данные?</summary><p data-i18n="a6h">«Параметры» → «Приложения» → Jeem → «Удалить». Чтобы убрать локальные данные, удали папку <code>%LOCALAPPDATA%\com.jeem.app</code>. Это не удалит копию на Google Диске или данные профиля сообщества в Supabase.</p></details>
       <details><summary data-i18n="q7">Есть версия для Mac или Linux?</summary><p data-i18n="a7">Пока только Windows 10 и 11 (64-bit).</p></details>
     </div>
   </section>
@@ -343,10 +343,10 @@ const I18N = {
     a2: 'The installer is not signed with a paid certificate, so SmartScreen does not recognise it. Click "More info" → "Run anyway". All the code is open on GitHub, so you can check it.',
     q3: 'Where does the music come from?', a3: 'Jeem searches and plays music from the public catalogues of YouTube Music, YouTube and SoundCloud. You do not need an account on these services.',
     q4: 'Where is my data stored?',
-    a4h: 'Only on your computer, in <code>%LOCALAPPDATA%\\com.jeem.app</code>. If you turn on sync, a copy goes to a hidden app folder in your own Google Drive — nowhere else.',
+    a4h: 'Player data is stored on your computer in <code>%LOCALAPPDATA%\\com.jeem.app</code>. If you enable sync, a copy is saved in a hidden app folder on your Google Drive. If you create a Community profile, Supabase stores profile data, friend connections and messages. Chats are not end-to-end encrypted. If you opt into the leaderboard, Jeem sends listening time and play counts, but not track titles.',
     q5: 'How do I update?', a5: 'You don\'t have to — Jeem checks for updates itself and offers to install the new version.',
-    q6: 'How do I remove Jeem completely?',
-    a6h: 'Settings → Apps → Jeem → Uninstall. To remove your data too, delete the <code>%LOCALAPPDATA%\\com.jeem.app</code> folder.',
+    q6: 'How do I uninstall Jeem and remove local data?',
+    a6h: 'Settings → Apps → Jeem → Uninstall. To remove local data, delete the <code>%LOCALAPPDATA%\\com.jeem.app</code> folder. This does not delete your Google Drive copy or Community data in Supabase.',
     q7: 'Is there a Mac or Linux version?', a7: 'Not yet — only Windows 10 and 11 (64-bit).',
     license: 'Open source, MIT license',
     title: 'Jeem — music player for Windows'
