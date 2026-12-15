@@ -154,5 +154,6 @@
   "jeem_show_yt_platform": "1",
   "jeem_adv_autoplay": "false",
   "jeem_sp_table_cols": "1",
-  "jeem_art_font": "1"
+  "jeem_art_font": "1",
+  "jeem_offline_save": "1"
 }

@@ -268,4 +268,209 @@
       display: none;
     }
   }
+
+  /* 10. Custom keybindings modal */
+  .shortcuts-modal-card {
+    width: 560px;
+    max-width: 92vw;
+    max-height: 84vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .shortcuts-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+
+  .shortcuts-hint {
+    margin: 0 0 10px;
+    font-size: calc(12px * var(--font-scale, 1));
+    color: var(--md-sys-color-on-surface-variant);
+    line-height: 1.4;
+  }
+
+  .shortcuts-global-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    border-radius: var(--md-shape-corner-m, 12px);
+    background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 70%, transparent);
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 40%, transparent);
+  }
+
+  .shortcuts-global-bar.hidden {
+    display: none;
+  }
+
+  .shortcuts-global-bar-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .shortcuts-global-bar-title {
+    font-size: calc(13px * var(--font-scale, 1));
+    font-weight: 600;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .shortcuts-global-bar-desc {
+    font-size: calc(11.5px * var(--font-scale, 1));
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .shortcuts-list {
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-right: 4px;
+    min-height: 0;
+    flex: 1;
+  }
+
+  .shortcuts-list.global-disabled .shortcut-row {
+    opacity: 0.62;
+  }
+
+  .shortcut-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 8px;
+    border-radius: 10px;
+    transition: background-color 120ms ease;
+  }
+
+  .shortcut-row:hover {
+    background: color-mix(in srgb, var(--md-sys-color-on-surface) 5%, transparent);
+  }
+
+  .shortcut-label {
+    font-size: calc(13px * var(--font-scale, 1));
+    color: var(--md-sys-color-on-surface);
+    min-width: 0;
+    flex: 1;
+  }
+
+  .shortcut-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .shortcut-bind-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 34px;
+    min-width: 92px;
+    padding: 3px 8px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 50%, transparent);
+    background: color-mix(in srgb, var(--md-sys-color-surface-container) 65%, transparent);
+    color: var(--md-sys-color-on-surface);
+    cursor: pointer;
+    font: 500 calc(12px * var(--font-scale, 1))/1.1 var(--font-family, inherit);
+    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .shortcut-bind-btn:hover {
+    border-color: color-mix(in srgb, var(--md-sys-color-primary) 55%, transparent);
+    background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 85%, transparent);
+  }
+
+  .shortcut-bind-btn.unbound {
+    color: var(--md-sys-color-on-surface-variant);
+    border-style: dashed;
+  }
+
+  .shortcut-bind-btn.recording {
+    border-color: var(--md-sys-color-primary);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 16%, var(--md-sys-color-surface-container));
+    color: var(--md-sys-color-primary);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 26%, transparent);
+  }
+
+  .shortcut-recording-text {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .shortcut-bind-btn .keycap.compact {
+    min-width: 26px;
+    height: 26px;
+    padding: 0 7px 3px;
+    border-radius: 7px;
+    font-size: calc(11.5px * var(--font-scale, 1));
+    pointer-events: none;
+  }
+
+  .shortcut-bind-btn .keycap.compact.wide {
+    min-width: 44px;
+  }
+
+  .shortcut-bind-btn .keycap.compact::before {
+    inset: 1px 1px 4px 1px;
+    border-radius: 6px;
+  }
+
+  .shortcut-action-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--md-sys-color-on-surface-variant);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .shortcut-action-btn:hover {
+    background: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .shortcut-action-btn.hidden {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .shortcuts-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 35%, transparent);
+    flex-wrap: wrap;
+  }
+
+  .shortcuts-fixed-note {
+    font-size: calc(11.5px * var(--font-scale, 1));
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .shortcuts-reset-btn {
+    padding: 6px 14px;
+    font-size: calc(12px * var(--font-scale, 1));
+    flex-shrink: 0;
+  }
 }

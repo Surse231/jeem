@@ -14515,14 +14515,41 @@ function renderClickableArtists(container, rawArtist, hintTrack = null) {
   let favGhosts = [];
   let albumLikeSync = null;
 
-  /* Liked tracks are saved to the offline library one after another. */
+  /* Liked tracks are saved to the offline library one after another when enabled. */
+  const OFFLINE_SAVE_KEY = 'jeem_offline_save';
+  function isOfflineSaveEnabled() {
+    const raw = localStorage.getItem(OFFLINE_SAVE_KEY);
+    return raw !== '0' && raw !== 'false';
+  }
+  function syncOfflineSaveUI() {
+    const btn = document.getElementById('btn-offline-save-toggle');
+    if (!btn) return;
+    const on = isOfflineSaveEnabled();
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+  function setOfflineSaveEnabled(enabled) {
+    const on = Boolean(enabled);
+    localStorage.setItem(OFFLINE_SAVE_KEY, on ? '1' : '0');
+    syncOfflineSaveUI();
+    if (window.electronAPI && window.electronAPI.setOfflineSave) {
+      window.electronAPI.setOfflineSave(on);
+    }
+  }
   let offlineSaveChain = Promise.resolve();
   function offlineSaveTrack(track) {
+    if (!isOfflineSaveEnabled()) return;
     if (!track || track.platform === 'local' || track.isPodcast || isStaticTikTokTrack(track)) return;
     const q = `id=${encodeURIComponent(track.resolvedYtId || track.id || '')}&url=${encodeURIComponent(track.url || '')}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || track.cover || '')}&platform=${encodeURIComponent(track.platform || 'youtube')}`;
     offlineSaveChain = offlineSaveChain
-      .then(() => fetch(`http://127.0.0.1:${state.serverPort}/api/offline-save?${q}`))
-      .then(() => new Promise(res => setTimeout(res, 400)))
+      .then(() => {
+        if (!isOfflineSaveEnabled()) return;
+        return fetch(`http://127.0.0.1:${state.serverPort}/api/offline-save?${q}`);
+      })
+      .then(() => {
+        if (!isOfflineSaveEnabled()) return;
+        return new Promise(res => setTimeout(res, 400));
+      })
       .catch(() => {});
   }
 
@@ -16642,6 +16669,7 @@ function renderClickableArtists(container, rawArtist, hintTrack = null) {
         if (el.viewSettings) el.viewSettings.classList.add('modal-open');
       });
     });
+    syncOfflineSaveUI();
     updateOfflineStorageUI();
     updateMusicFolderUI();
     updateDownloadFolderUI();
@@ -21028,12 +21056,32 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   const btnGlobalShortcuts = document.getElementById('btn-global-shortcuts');
+  let globalShortcutsEnabled = false;
+  async function applyGlobalShortcutsEnabled(next) {
+    globalShortcutsEnabled = !!next;
+    if (btnGlobalShortcuts) btnGlobalShortcuts.classList.toggle('active', globalShortcutsEnabled);
+    const modalToggle = document.getElementById('btn-modal-global-shortcuts');
+    if (modalToggle) modalToggle.classList.toggle('active', globalShortcutsEnabled);
+    const listEl = document.getElementById('shortcuts-list');
+    if (listEl && listEl.dataset.scope === 'global') {
+      listEl.classList.toggle('global-disabled', !globalShortcutsEnabled);
+    }
+    if (window.electronAPI && window.electronAPI.setGlobalShortcuts) {
+      const res = await window.electronAPI.setGlobalShortcuts(globalShortcutsEnabled);
+      if (globalShortcutsEnabled && res && Array.isArray(res.failed) && res.failed.length) {
+        showToast('Could not register global shortcut (key may be used by another app or unsupported)', 'error');
+      }
+    }
+  }
   if (btnGlobalShortcuts && window.electronAPI && window.electronAPI.getGlobalShortcuts) {
-    window.electronAPI.getGlobalShortcuts().then((on) => btnGlobalShortcuts.classList.toggle('active', !!on));
+    window.electronAPI.getGlobalShortcuts().then((on) => {
+      globalShortcutsEnabled = !!on;
+      btnGlobalShortcuts.classList.toggle('active', globalShortcutsEnabled);
+      const modalToggle = document.getElementById('btn-modal-global-shortcuts');
+      if (modalToggle) modalToggle.classList.toggle('active', globalShortcutsEnabled);
+    });
     btnGlobalShortcuts.addEventListener('click', () => {
-      const next = !btnGlobalShortcuts.classList.contains('active');
-      btnGlobalShortcuts.classList.toggle('active', next);
-      window.electronAPI.setGlobalShortcuts(next);
+      applyGlobalShortcutsEnabled(!btnGlobalShortcuts.classList.contains('active'));
     });
   }
 
@@ -21524,6 +21572,7 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   window.addEventListener('keydown', (e) => {
+    if (window.__jeemRecordingShortcut) return;
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === 'KeyR') {
       e.preventDefault();
       e.stopPropagation();
@@ -21995,6 +22044,14 @@ function bindCoverHoldZoom(wrapEl) {
       else if (action === 'prev') playPrev();
       else if (action === 'volume-up') adjustVolume(0.05);
       else if (action === 'volume-down') adjustVolume(-0.05);
+      else if (action === 'mute') { if (el.btnVolumeMute) el.btnVolumeMute.click(); }
+      else if (action === 'like') {
+        if (state.currentTrack) {
+          if (state.myWaveActive && typeof window.jeemWaveLike === 'function') window.jeemWaveLike();
+          else toggleFavoriteTrack(state.currentTrack);
+        }
+      }
+      else if (action === 'dislike') waveDislikeCurrent();
       else if (action === 'seek-forward' && el.nativeAudio) { el.nativeAudio.currentTime = Math.min(el.nativeAudio.duration || 0, el.nativeAudio.currentTime + 5); }
       else if (action === 'seek-back' && el.nativeAudio) { el.nativeAudio.currentTime = Math.max(0, el.nativeAudio.currentTime - 5); }
     });
@@ -23211,40 +23268,261 @@ function bindCoverHoldZoom(wrapEl) {
     applyAudioSettings();
   }
 
+  const SHORTCUT_STORAGE_KEY = 'jeem_keyboard_shortcuts';
+  const IS_MAC_PLATFORM = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+
   const defaultShortcuts = {
-    playPause: { code: 'Space', ctrl: false, shift: false, alt: false },
-    next: { code: 'ArrowRight', ctrl: true, shift: false, alt: false },
-    previous: { code: 'ArrowLeft', ctrl: true, shift: false, alt: false },
-    seekForward: { code: 'ArrowRight', ctrl: false, shift: true, alt: false },
-    seekBack: { code: 'ArrowLeft', ctrl: false, shift: true, alt: false },
-    volumeUp: { code: 'ArrowUp', ctrl: true, shift: false, alt: false },
-    volumeDown: { code: 'ArrowDown', ctrl: true, shift: false, alt: false },
-    mute: { code: 'KeyM', ctrl: false, shift: false, alt: false },
-    shuffle: { code: 'KeyH', ctrl: false, shift: false, alt: false },
-    repeat: { code: 'KeyR', ctrl: false, shift: false, alt: false },
-    lyrics: { code: 'KeyL', ctrl: false, shift: false, alt: false },
-    karaoke: { code: 'KeyF', ctrl: false, shift: false, alt: false },
-    miniPlayer: { code: 'KeyP', ctrl: false, shift: false, alt: false },
-    search: { code: 'KeyK', ctrl: true, shift: false, alt: false },
-    likeTrack: { code: 'KeyL', ctrl: true, shift: false, alt: false },
-    dislikeTrack: { code: 'KeyL', ctrl: true, shift: true, alt: false },
-    queue: { code: 'KeyQ', ctrl: false, shift: false, alt: false }
+    playPause: { code: 'Space', ctrl: false, shift: false, alt: false, meta: false },
+    next: { code: 'ArrowRight', ctrl: true, shift: false, alt: false, meta: false },
+    previous: { code: 'ArrowLeft', ctrl: true, shift: false, alt: false, meta: false },
+    seekForward: { code: 'ArrowRight', ctrl: false, shift: true, alt: false, meta: false },
+    seekBack: { code: 'ArrowLeft', ctrl: false, shift: true, alt: false, meta: false },
+    volumeUp: { code: 'ArrowUp', ctrl: true, shift: false, alt: false, meta: false },
+    volumeDown: { code: 'ArrowDown', ctrl: true, shift: false, alt: false, meta: false },
+    mute: { code: 'KeyM', ctrl: false, shift: false, alt: false, meta: false },
+    likeTrack: { code: 'KeyL', ctrl: true, shift: false, alt: false, meta: false },
+    dislikeTrack: { code: 'KeyL', ctrl: true, shift: true, alt: false, meta: false },
+    shuffle: { code: 'KeyH', ctrl: false, shift: false, alt: false, meta: false },
+    repeat: { code: 'KeyR', ctrl: false, shift: false, alt: false, meta: false },
+    lyrics: { code: 'KeyL', ctrl: false, shift: false, alt: false, meta: false },
+    queue: { code: 'KeyQ', ctrl: false, shift: false, alt: false, meta: false },
+    karaoke: { code: 'KeyF', ctrl: false, shift: false, alt: false, meta: false },
+    miniPlayer: { code: 'KeyP', ctrl: false, shift: false, alt: false, meta: false },
+    search: { code: 'KeyK', ctrl: true, shift: false, alt: false, meta: false }
   };
-  try { localStorage.removeItem('jeem_keyboard_shortcuts'); } catch (_) {}
+
+  const defaultGlobalShortcuts = {
+    'play-pause': { code: 'Space', ctrl: true, shift: true, alt: false, meta: false },
+    'next': { code: 'ArrowRight', ctrl: true, shift: true, alt: false, meta: false },
+    'prev': { code: 'ArrowLeft', ctrl: true, shift: true, alt: false, meta: false },
+    'seek-forward': { code: 'ArrowUp', ctrl: true, shift: true, alt: false, meta: false },
+    'seek-back': { code: 'ArrowDown', ctrl: true, shift: true, alt: false, meta: false },
+    'volume-up': null,
+    'volume-down': null,
+    'mute': null,
+    'like': null,
+    'dislike': null
+  };
+
+  const APP_SHORTCUT_ITEMS = [
+    { id: 'playPause', label: 'Play / Pause' },
+    { id: 'next', label: 'Next track' },
+    { id: 'previous', label: 'Previous track' },
+    { id: 'seekForward', label: 'Seek +5s' },
+    { id: 'seekBack', label: 'Seek -5s' },
+    { id: 'volumeUp', label: 'Volume +5%' },
+    { id: 'volumeDown', label: 'Volume -5%' },
+    { id: 'mute', label: 'Mute / Unmute' },
+    { id: 'likeTrack', label: 'Like the track' },
+    { id: 'dislikeTrack', label: 'Not for me (My Vibe)' },
+    { id: 'shuffle', label: 'Shuffle' },
+    { id: 'repeat', label: 'Repeat' },
+    { id: 'lyrics', label: 'Lyrics' },
+    { id: 'queue', label: 'Queue' },
+    { id: 'karaoke', label: 'TV Karaoke' },
+    { id: 'miniPlayer', label: 'Mini player' },
+    { id: 'search', label: 'Search' }
+  ];
+
+  const GLOBAL_SHORTCUT_ITEMS = [
+    { id: 'play-pause', label: 'Play / Pause' },
+    { id: 'next', label: 'Next track' },
+    { id: 'prev', label: 'Previous track' },
+    { id: 'seek-forward', label: 'Seek +5s' },
+    { id: 'seek-back', label: 'Seek -5s' },
+    { id: 'volume-up', label: 'Volume +5%' },
+    { id: 'volume-down', label: 'Volume -5%' },
+    { id: 'mute', label: 'Mute / Unmute' },
+    { id: 'like', label: 'Like the track' },
+    { id: 'dislike', label: 'Not for me (My Vibe)' }
+  ];
+
+  const MODIFIER_CODES = new Set([
+    'ControlLeft', 'ControlRight',
+    'ShiftLeft', 'ShiftRight',
+    'AltLeft', 'AltRight',
+    'MetaLeft', 'MetaRight',
+    'OSLeft', 'OSRight'
+  ]);
+
+  function normalizeShortcutBinding(raw) {
+    if (raw === null) return null;
+    if (!raw || typeof raw !== 'object') return undefined;
+    const code = typeof raw.code === 'string' ? raw.code.trim() : '';
+    if (!code || MODIFIER_CODES.has(code)) return undefined;
+    return {
+      code,
+      ctrl: Boolean(raw.ctrl),
+      shift: Boolean(raw.shift),
+      alt: Boolean(raw.alt),
+      meta: Boolean(raw.meta)
+    };
+  }
+
+  function cloneShortcutMap(source, defaults) {
+    const out = {};
+    for (const key of Object.keys(defaults)) {
+      const hasOverride = source && Object.prototype.hasOwnProperty.call(source, key);
+      const parsed = hasOverride ? normalizeShortcutBinding(source[key]) : undefined;
+      if (parsed !== undefined) {
+        out[key] = parsed;
+      } else {
+        out[key] = defaults[key] ? Object.assign({}, defaults[key]) : null;
+      }
+    }
+    return out;
+  }
+
+  function loadAppShortcuts() {
+    try {
+      const raw = localStorage.getItem(SHORTCUT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return cloneShortcutMap(parsed, defaultShortcuts);
+        }
+      }
+    } catch (_) {}
+    return cloneShortcutMap(null, defaultShortcuts);
+  }
+
+  let appShortcuts = loadAppShortcuts();
+  let globalShortcutBindings = cloneShortcutMap(null, defaultGlobalShortcuts);
+
+  function saveAppShortcuts() {
+    try {
+      localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(appShortcuts));
+    } catch (_) {}
+  }
+
+  function bindingsEqual(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    return a.code === b.code &&
+      Boolean(a.ctrl) === Boolean(b.ctrl) &&
+      Boolean(a.shift) === Boolean(b.shift) &&
+      Boolean(a.alt) === Boolean(b.alt) &&
+      Boolean(a.meta) === Boolean(b.meta);
+  }
+
+  function eventModifiers(event) {
+    return {
+      ctrl: IS_MAC_PLATFORM ? Boolean(event.metaKey || event.ctrlKey) : Boolean(event.ctrlKey),
+      shift: Boolean(event.shiftKey),
+      alt: Boolean(event.altKey),
+      meta: IS_MAC_PLATFORM ? false : Boolean(event.metaKey)
+    };
+  }
+
+  function bindingFromEvent(event) {
+    const code = event.code;
+    if (!code || MODIFIER_CODES.has(code)) return null;
+    const mods = eventModifiers(event);
+    return { code, ctrl: mods.ctrl, shift: mods.shift, alt: mods.alt, meta: mods.meta };
+  }
+
+  function formatKeyCode(code) {
+    if (!code) return '';
+    const map = {
+      Space: 'Space',
+      ArrowRight: '→',
+      ArrowLeft: '←',
+      ArrowUp: '↑',
+      ArrowDown: '↓',
+      Backquote: '`',
+      Minus: '-',
+      Equal: '=',
+      BracketLeft: '[',
+      BracketRight: ']',
+      Backslash: '\\',
+      IntlBackslash: '\\',
+      Semicolon: ';',
+      Quote: "'",
+      Comma: ',',
+      Period: '.',
+      Slash: '/',
+      Backspace: 'Bksp',
+      Delete: 'Del',
+      Insert: 'Ins',
+      PageUp: 'PgUp',
+      PageDown: 'PgDn',
+      Home: 'Home',
+      End: 'End',
+      Tab: 'Tab',
+      Enter: 'Enter',
+      CapsLock: 'Caps',
+      PrintScreen: 'PrtSc',
+      ScrollLock: 'ScrLk',
+      Pause: 'Pause',
+      ContextMenu: 'Menu',
+      NumpadAdd: 'Num +',
+      NumpadSubtract: 'Num -',
+      NumpadMultiply: 'Num *',
+      NumpadDivide: 'Num /',
+      NumpadDecimal: 'Num .',
+      NumpadEnter: 'Num Enter',
+      NumpadEqual: 'Num =',
+      MediaPlayPause: 'Media Play',
+      MediaTrackNext: 'Media Next',
+      MediaTrackPrevious: 'Media Prev',
+      MediaStop: 'Media Stop',
+      AudioVolumeUp: 'Vol +',
+      AudioVolumeDown: 'Vol -',
+      AudioVolumeMute: 'Vol Mute'
+    };
+    if (map[code]) return map[code];
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+    if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+    if (/^Numpad[0-9]$/.test(code)) return 'Num ' + code.slice(6);
+    if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+    return code.replace(/^Media/, 'Media ');
+  }
+
+  function formatBindingParts(binding) {
+    if (!binding || !binding.code) return [];
+    const parts = [];
+    if (binding.ctrl) parts.push(IS_MAC_PLATFORM ? 'Cmd' : 'Ctrl');
+    if (binding.alt) parts.push(IS_MAC_PLATFORM ? 'Opt' : 'Alt');
+    if (binding.shift) parts.push('Shift');
+    if (binding.meta) parts.push('Win');
+    parts.push(formatKeyCode(binding.code));
+    return parts;
+  }
 
   function shortcutMatches(event, binding) {
-    if (!binding || event.code !== binding.code) return false;
-    return (event.ctrlKey || event.metaKey) === binding.ctrl &&
-      event.shiftKey === binding.shift &&
-      event.altKey === binding.alt;
+    if (!binding || !binding.code || event.code !== binding.code) return false;
+    const mods = eventModifiers(event);
+    return mods.ctrl === Boolean(binding.ctrl) &&
+      mods.shift === Boolean(binding.shift) &&
+      mods.alt === Boolean(binding.alt) &&
+      mods.meta === Boolean(binding.meta);
+  }
+
+  function isFunctionOrMediaCode(code) {
+    return /^F([1-9]|1[0-9]|2[0-4])$/.test(code || '') || /^(Media|AudioVolume)/.test(code || '');
+  }
+
+  function isStandardTextEditCombo(event) {
+    const mods = eventModifiers(event);
+    if (!mods.ctrl || mods.alt || mods.meta) return false;
+    if (!mods.shift && ['KeyA', 'KeyC', 'KeyV', 'KeyX', 'KeyZ', 'KeyY', 'Backspace', 'Delete'].includes(event.code)) {
+      return true;
+    }
+    return false;
   }
 
   function runKeyboardShortcut(event) {
-    if (isTextInput(event.target) && !event.ctrlKey && !event.metaKey && !event.altKey) return false;
-    if (isTextInput(event.target) && /^Arrow/.test(event.code) &&
-        (event.ctrlKey || event.metaKey || event.shiftKey)) return false;
+    if (window.__jeemRecordingShortcut) return false;
+    const inInput = isTextInput(event.target);
+    if (inInput) {
+      if (!isFunctionOrMediaCode(event.code)) {
+        if (!event.ctrlKey && !event.metaKey && !event.altKey) return false;
+        if (/^Arrow/.test(event.code) && (event.ctrlKey || event.metaKey || event.shiftKey)) return false;
+        if (isStandardTextEditCombo(event)) return false;
+      }
+    }
     if (document.querySelector('.modal-backdrop:not(.hidden):not(#sync-mode-overlay)')) return false;
-    const action = Object.keys(defaultShortcuts).find(key => shortcutMatches(event, defaultShortcuts[key]));
+    const action = Object.keys(defaultShortcuts).find(key => shortcutMatches(event, appShortcuts[key]));
     if (!action) return false;
     if (action === 'playPause') {
       if (syncState && syncState.active) {
@@ -23296,12 +23574,14 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   window.addEventListener('keyup', (e) => {
+    if (window.__jeemRecordingShortcut) return;
     if (e.code === 'Space' && !isTextInput(e.target) && !e.target.closest?.('button,[role=button]')) {
       e.preventDefault();
     }
   }, true);
 
   window.addEventListener('keydown', (e) => {
+    if (window.__jeemRecordingShortcut) return;
     const inInput = isTextInput(e.target);
     if (e.target.closest?.('dialog') || (e.target === el.searchInput && e.key === 'Escape')) return;
     if (e.key === 'Escape' && JeemUI.cancelPreview?.()) {
@@ -23985,37 +24265,45 @@ function bindCoverHoldZoom(wrapEl) {
     const restrictedIcon = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>`;
     const unknownIcon = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`;
 
+    const makeErr = (code, title, hint, icon) => ({
+      code,
+      title,
+      hint,
+      icon,
+      userMessage: hint ? `${title}. ${hint}` : title,
+    });
+
     if (body && typeof body === 'object') {
       if (body.code === 'spotify_forbidden' || (provider === 'spotify' && status === 403)) {
-        return { code: 'spotify_forbidden', title: 'Spotify refused the request from your network (403). Try again later, use a VPN, or use the Export files tab.', hint: '', icon: restrictedIcon };
+        return makeErr('spotify_forbidden', 'Spotify refused the request from your network (403). Try again later, use a VPN, or use the Export files tab.', '', restrictedIcon);
       }
       if (body.code === 'spotify_rate_limited' || (provider === 'spotify' && status === 429)) {
-        return { code: 'spotify_rate_limited', title: 'Spotify is rate limiting requests. Wait a minute and try again.', hint: '', icon: clockIcon };
+        return makeErr('spotify_rate_limited', 'Spotify is rate limiting requests. Wait a minute and try again.', '', clockIcon);
       }
       if (body.code === 'spotify_not_found' || (provider === 'spotify' && status === 404)) {
-        return { code: 'spotify_not_found', title: 'Playlist not found. Is it public?', hint: '', icon: searchIcon };
+        return makeErr('spotify_not_found', 'Playlist not found. Is it public?', '', searchIcon);
       }
     }
 
-    if (!navigator.onLine || msg.includes('network') || msg.includes('fetch') || msg.includes('dns') || msg.includes('econnrefused') || msg.includes('timeout') || msg.includes('offline') || msg.includes('etimedout')) {
-      return { code: 'network', title: "Can't reach the service", hint: 'Check your connection', icon: networkIcon };
+    if (status === 504 || !navigator.onLine || msg.includes('network') || msg.includes('fetch') || msg.includes('dns') || msg.includes('econnrefused') || msg.includes('timeout') || msg.includes('timed out') || msg.includes('offline') || msg.includes('etimedout')) {
+      return makeErr('network', "Can't reach the service", 'Check your connection', networkIcon);
     }
     if (status === 429 || msg.includes('429') || msg.includes('too many requests')) {
       let hint = 'Try again in a minute';
       const mRetry = msg.match(/retry-after:?\s*(\d+)/i) || msg.match(/try again in\s*(\d+)/i);
       if (mRetry) hint = `Try again in ${mRetry[1]}s`;
-      return { code: 'rate_limit', title: 'Too many requests', hint, icon: clockIcon };
+      return makeErr('rate_limit', 'Too many requests', hint, clockIcon);
     }
     if (status === 404 || msg.includes('404') || msg.includes('not found') || msg.includes('deleted') || msg.includes('does not exist') || msg.includes('incomplete youtube id') || msg.includes('unsupported link') || msg.includes('invalid spotify playlist url') || msg.includes('invalid apple music playlist url')) {
-      return { code: 'not_found', title: 'Playlist not found', hint: 'Check the link', icon: searchIcon };
+      return makeErr('not_found', 'Playlist not found', 'Check the link', searchIcon);
     }
     if (msg.includes('private') || msg.includes('isprivate') || msg.includes('sign in') || msg.includes('signin') || status === 401 || (provider !== 'spotify' && (status === 403 || msg.includes('403')))) {
-      return { code: 'private', title: 'Your playlist is private', hint: 'Make it public and try again', icon: lockIcon };
+      return makeErr('private', 'Your playlist is private', 'Make it public and try again', lockIcon);
     }
     if (status === 403 || msg.includes('403') || msg.includes('forbidden') || msg.includes('restricted') || msg.includes('refused')) {
-      return { code: 'restricted', title: "Spotify doesn't allow reading this playlist", hint: 'Try the Export files method', icon: restrictedIcon };
+      return makeErr('restricted', "Spotify doesn't allow reading this playlist", 'Try the Export files method', restrictedIcon);
     }
-    return { code: 'unknown', title: "Couldn't read this playlist", hint: (provider === 'spotify' || provider === 'apple') ? 'Try the Export files method' : 'Check the link', icon: unknownIcon };
+    return makeErr('unknown', "Couldn't read this playlist", (provider === 'spotify' || provider === 'apple') ? 'Try the Export files method' : 'Check the link', unknownIcon);
   }
 
   function showImportError(containerEl, errInfo) {
@@ -25574,7 +25862,7 @@ function bindCoverHoldZoom(wrapEl) {
       return;
     }
 
-    if (currentLinkImportPlatform === 'vk' || url.includes('vk.com')) {
+    if (currentLinkImportPlatform === 'vk' || url.includes('vk.com') || url.includes('vk.ru') || url.includes('vkvideo.ru')) {
       const hasBusy = typeof beginBusy === 'function';
       if (hasBusy) beginBusy('import');
 
@@ -33629,6 +33917,17 @@ function bindCoverHoldZoom(wrapEl) {
     });
   }
 
+  const btnOfflineSaveToggle = document.getElementById('btn-offline-save-toggle');
+  if (btnOfflineSaveToggle) {
+    syncOfflineSaveUI();
+    btnOfflineSaveToggle.addEventListener('click', () => {
+      setOfflineSaveEnabled(!isOfflineSaveEnabled());
+    });
+  }
+  if (window.electronAPI && window.electronAPI.setOfflineSave) {
+    window.electronAPI.setOfflineSave(isOfflineSaveEnabled());
+  }
+
   const btnClearOffline = document.getElementById('btn-clear-offline');
   const clearOfflineModal = document.getElementById('clear-offline-modal');
   const btnCancelClearOffline = document.getElementById('btn-cancel-clear-offline');
@@ -34007,16 +34306,350 @@ function bindCoverHoldZoom(wrapEl) {
 
   const btnCopyDiagnostics = document.getElementById('btn-copy-diagnostics');
   const btnOpenShortcuts = document.getElementById('btn-open-shortcuts');
+  const btnOpenShortcutsGeneral = document.getElementById('btn-open-shortcuts-general');
+  const btnEditGlobalShortcuts = document.getElementById('btn-edit-global-shortcuts');
   const shortcutsModal = document.getElementById('shortcuts-modal');
   const btnCloseShortcutsModal = document.getElementById('btn-close-shortcuts-modal');
+  const shortcutsTabsEl = document.getElementById('shortcuts-tabs');
+  const shortcutsGlobalBar = document.getElementById('shortcuts-global-bar');
+  const btnModalGlobalShortcuts = document.getElementById('btn-modal-global-shortcuts');
+  const shortcutsListEl = document.getElementById('shortcuts-list');
+  const shortcutsFixedNote = document.getElementById('shortcuts-fixed-note');
+  const btnResetShortcuts = document.getElementById('btn-reset-shortcuts');
+
+  let shortcutsActiveTab = 'app';
+  let shortcutCapture = null; // { scope: 'app' | 'global', action: string }
+
+  async function stopShortcutCapture(options) {
+    const opts = options || {};
+    const wasCapturing = Boolean(shortcutCapture);
+    shortcutCapture = null;
+    window.__jeemRecordingShortcut = false;
+    if (wasCapturing && !opts.skipResume && window.electronAPI && window.electronAPI.setGlobalShortcutsSuspended) {
+      await window.electronAPI.setGlobalShortcutsSuspended(false);
+    }
+    if (!opts.skipRender) renderShortcutsList();
+  }
+
+  function startShortcutCapture(scope, action) {
+    if (shortcutCapture && shortcutCapture.scope === scope && shortcutCapture.action === action) {
+      stopShortcutCapture();
+      return;
+    }
+    shortcutCapture = { scope, action };
+    window.__jeemRecordingShortcut = true;
+    if (window.electronAPI && window.electronAPI.setGlobalShortcutsSuspended) {
+      window.electronAPI.setGlobalShortcutsSuspended(true);
+    }
+    renderShortcutsList();
+  }
+
+  function renderKeycapsInto(container, binding) {
+    container.textContent = '';
+    if (!binding || !binding.code) {
+      const span = document.createElement('span');
+      span.textContent = 'Not set';
+      container.appendChild(span);
+      return;
+    }
+    const parts = formatBindingParts(binding);
+    parts.forEach((part, idx) => {
+      if (idx > 0) {
+        const plus = document.createElement('span');
+        plus.className = 'keycap-plus';
+        plus.textContent = '+';
+        container.appendChild(plus);
+      }
+      const cap = document.createElement('span');
+      cap.className = 'keycap compact' + (part.length > 2 ? ' wide' : '');
+      if (part !== 'Space') cap.setAttribute('translate', 'no');
+      cap.textContent = part;
+      container.appendChild(cap);
+    });
+  }
+
+  function renderCapturePreview(event) {
+    if (!shortcutCapture || !shortcutsListEl) return;
+    const btn = shortcutsListEl.querySelector(`.shortcut-bind-btn[data-action="${CSS.escape(shortcutCapture.action)}"]`);
+    if (!btn) return;
+    const mods = eventModifiers(event);
+    const held = [];
+    if (mods.ctrl) held.push(IS_MAC_PLATFORM ? 'Cmd' : 'Ctrl');
+    if (mods.alt) held.push(IS_MAC_PLATFORM ? 'Opt' : 'Alt');
+    if (mods.shift) held.push('Shift');
+    if (mods.meta) held.push('Win');
+    btn.textContent = '';
+    if (!held.length) {
+      const span = document.createElement('span');
+      span.className = 'shortcut-recording-text';
+      span.textContent = 'Press any key...';
+      btn.appendChild(span);
+      return;
+    }
+    held.forEach((part) => {
+      const cap = document.createElement('span');
+      cap.className = 'keycap compact' + (part.length > 2 ? ' wide' : '');
+      cap.setAttribute('translate', 'no');
+      cap.textContent = part;
+      btn.appendChild(cap);
+      const plus = document.createElement('span');
+      plus.className = 'keycap-plus';
+      plus.textContent = '+';
+      btn.appendChild(plus);
+    });
+    const dots = document.createElement('span');
+    dots.className = 'shortcut-recording-text';
+    dots.setAttribute('translate', 'no');
+    dots.textContent = '...';
+    btn.appendChild(dots);
+  }
+
+  function renderShortcutsList() {
+    if (!shortcutsListEl) return;
+    const scope = shortcutsActiveTab;
+    const items = scope === 'global' ? GLOBAL_SHORTCUT_ITEMS : APP_SHORTCUT_ITEMS;
+    const map = scope === 'global' ? globalShortcutBindings : appShortcuts;
+    const defs = scope === 'global' ? defaultGlobalShortcuts : defaultShortcuts;
+
+    shortcutsListEl.dataset.scope = scope;
+    shortcutsListEl.classList.toggle('global-disabled', scope === 'global' && !globalShortcutsEnabled);
+    if (shortcutsGlobalBar) shortcutsGlobalBar.classList.toggle('hidden', scope !== 'global');
+    if (shortcutsFixedNote) shortcutsFixedNote.style.visibility = scope === 'app' ? '' : 'hidden';
+    if (btnModalGlobalShortcuts) btnModalGlobalShortcuts.classList.toggle('active', globalShortcutsEnabled);
+
+    shortcutsListEl.textContent = '';
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      const binding = map[item.id] || null;
+      const defBinding = defs[item.id] || null;
+      const isRecording = Boolean(shortcutCapture && shortcutCapture.scope === scope && shortcutCapture.action === item.id);
+      const isModified = !bindingsEqual(binding, defBinding);
+
+      const row = document.createElement('div');
+      row.className = 'shortcut-row';
+
+      const label = document.createElement('span');
+      label.className = 'shortcut-label';
+      label.textContent = item.label;
+      row.appendChild(label);
+
+      const controls = document.createElement('div');
+      controls.className = 'shortcut-controls';
+
+      const bindBtn = document.createElement('button');
+      bindBtn.type = 'button';
+      bindBtn.className = 'shortcut-bind-btn' + (isRecording ? ' recording' : '') + (!binding && !isRecording ? ' unbound' : '');
+      bindBtn.dataset.scope = scope;
+      bindBtn.dataset.action = item.id;
+      if (isRecording) {
+        const span = document.createElement('span');
+        span.className = 'shortcut-recording-text';
+        span.textContent = 'Press any key...';
+        bindBtn.appendChild(span);
+      } else {
+        renderKeycapsInto(bindBtn, binding);
+      }
+      bindBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        startShortcutCapture(scope, item.id);
+      });
+      controls.appendChild(bindBtn);
+
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'shortcut-action-btn' + (isModified ? '' : ' hidden');
+      resetBtn.title = 'Reset to default';
+      resetBtn.setAttribute('aria-label', 'Reset to default');
+      resetBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
+      resetBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        applyShortcutBinding(scope, item.id, defBinding ? Object.assign({}, defBinding) : null);
+      });
+      controls.appendChild(resetBtn);
+
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'shortcut-action-btn' + (binding ? '' : ' hidden');
+      clearBtn.title = 'Clear binding';
+      clearBtn.setAttribute('aria-label', 'Clear binding');
+      clearBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+      clearBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        applyShortcutBinding(scope, item.id, null);
+      });
+      controls.appendChild(clearBtn);
+
+      row.appendChild(controls);
+      frag.appendChild(row);
+    }
+    shortcutsListEl.appendChild(frag);
+  }
+
+  async function applyShortcutBinding(scope, action, newBinding) {
+    const items = scope === 'global' ? GLOBAL_SHORTCUT_ITEMS : APP_SHORTCUT_ITEMS;
+    const map = scope === 'global' ? globalShortcutBindings : appShortcuts;
+
+    let conflictLabel = null;
+    if (newBinding) {
+      for (const item of items) {
+        if (item.id !== action && bindingsEqual(map[item.id], newBinding)) {
+          map[item.id] = null;
+          conflictLabel = item.label;
+        }
+      }
+    }
+    map[action] = newBinding;
+
+    if (scope === 'app') {
+      saveAppShortcuts();
+      await stopShortcutCapture({ skipRender: true });
+      renderShortcutsList();
+      if (conflictLabel) showToast(`Reassigned from "${conflictLabel}"`, 'info');
+      return;
+    }
+
+    // Resume OS shortcut capture first, then apply updated bindings so Rust registers them immediately.
+    await stopShortcutCapture({ skipRender: true });
+    if (window.electronAPI && window.electronAPI.setGlobalShortcutBindings) {
+      const res = await window.electronAPI.setGlobalShortcutBindings(globalShortcutBindings);
+      if (res && res.bindings) {
+        globalShortcutBindings = cloneShortcutMap(res.bindings, defaultGlobalShortcuts);
+      }
+      if (res && Array.isArray(res.failed) && res.failed.length) {
+        showToast('Could not register global shortcut (key may be used by another app or unsupported)', 'error');
+      } else if (conflictLabel) {
+        showToast(`Reassigned from "${conflictLabel}"`, 'info');
+      }
+    } else if (conflictLabel) {
+      showToast(`Reassigned from "${conflictLabel}"`, 'info');
+    }
+    renderShortcutsList();
+  }
+
+  function setShortcutsTab(tab) {
+    shortcutsActiveTab = tab === 'global' ? 'global' : 'app';
+    stopShortcutCapture({ skipRender: true });
+    if (shortcutsTabsEl) {
+      shortcutsTabsEl.querySelectorAll('[data-shortcuts-tab]').forEach((b) => {
+        const active = b.dataset.shortcutsTab === shortcutsActiveTab;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+    }
+    renderShortcutsList();
+  }
+
+  async function openShortcutsModal(initialTab) {
+    if (!shortcutsModal) return;
+    if (window.electronAPI) {
+      if (window.electronAPI.getGlobalShortcuts) {
+        const on = await window.electronAPI.getGlobalShortcuts();
+        globalShortcutsEnabled = !!on;
+        if (btnGlobalShortcuts) btnGlobalShortcuts.classList.toggle('active', globalShortcutsEnabled);
+      }
+      if (window.electronAPI.getGlobalShortcutBindings) {
+        const saved = await window.electronAPI.getGlobalShortcutBindings();
+        if (saved && typeof saved === 'object') {
+          globalShortcutBindings = cloneShortcutMap(saved, defaultGlobalShortcuts);
+        }
+      }
+    }
+    setShortcutsTab(initialTab || 'app');
+    openModal(shortcutsModal);
+  }
+
+  function closeShortcutsModal() {
+    stopShortcutCapture({ skipRender: true });
+    if (shortcutsModal) closeModal(shortcutsModal);
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (!shortcutCapture) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.code === 'Escape') {
+      stopShortcutCapture();
+      return;
+    }
+    if (MODIFIER_CODES.has(e.code)) {
+      renderCapturePreview(e);
+      return;
+    }
+    const binding = bindingFromEvent(e);
+    if (!binding) return;
+    const { scope, action } = shortcutCapture;
+    applyShortcutBinding(scope, action, binding);
+  }, true);
+
+  window.addEventListener('keyup', (e) => {
+    if (!shortcutCapture) return;
+    if (MODIFIER_CODES.has(e.code)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      renderCapturePreview(e);
+    }
+  }, true);
+
+  window.addEventListener('blur', () => {
+    if (shortcutCapture) stopShortcutCapture();
+  });
+
+  if (shortcutsTabsEl) {
+    shortcutsTabsEl.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-shortcuts-tab]');
+      if (btn) setShortcutsTab(btn.dataset.shortcutsTab);
+    });
+  }
+  if (btnModalGlobalShortcuts) {
+    btnModalGlobalShortcuts.addEventListener('click', () => {
+      applyGlobalShortcutsEnabled(!globalShortcutsEnabled);
+    });
+  }
+  if (btnResetShortcuts) {
+    btnResetShortcuts.addEventListener('click', async () => {
+      await stopShortcutCapture({ skipRender: true });
+      if (shortcutsActiveTab === 'global') {
+        if (window.electronAPI && window.electronAPI.resetGlobalShortcutBindings) {
+          const res = await window.electronAPI.resetGlobalShortcutBindings();
+          globalShortcutBindings = cloneShortcutMap(res && res.bindings, defaultGlobalShortcuts);
+          if (res && Array.isArray(res.failed) && res.failed.length) {
+            showToast('Could not register global shortcut (key may be used by another app or unsupported)', 'error');
+          } else {
+            showToast('Global shortcuts reset to defaults', 'success');
+          }
+        } else {
+          globalShortcutBindings = cloneShortcutMap(null, defaultGlobalShortcuts);
+          showToast('Global shortcuts reset to defaults', 'success');
+        }
+      } else {
+        appShortcuts = cloneShortcutMap(null, defaultShortcuts);
+        saveAppShortcuts();
+        showToast('Shortcuts reset to defaults', 'success');
+      }
+      renderShortcutsList();
+    });
+  }
+
   if (btnOpenShortcuts && shortcutsModal) {
-    btnOpenShortcuts.addEventListener('click', () => openModal(shortcutsModal));
+    btnOpenShortcuts.addEventListener('click', () => openShortcutsModal('app'));
+  }
+  if (btnOpenShortcutsGeneral && shortcutsModal) {
+    btnOpenShortcutsGeneral.addEventListener('click', () => openShortcutsModal('app'));
+  }
+  if (btnEditGlobalShortcuts && shortcutsModal) {
+    btnEditGlobalShortcuts.addEventListener('click', () => openShortcutsModal('global'));
+  }
+  if (shortcutsModal) {
     shortcutsModal.addEventListener('click', (event) => {
-      if (event.target === shortcutsModal) closeModal(shortcutsModal);
+      if (event.target === shortcutsModal) {
+        closeShortcutsModal();
+      } else if (shortcutCapture && !event.target.closest('.shortcut-bind-btn.recording')) {
+        stopShortcutCapture();
+      }
     });
   }
   if (btnCloseShortcutsModal && shortcutsModal) {
-    btnCloseShortcutsModal.addEventListener('click', () => closeModal(shortcutsModal));
+    btnCloseShortcutsModal.addEventListener('click', () => closeShortcutsModal());
   }
 
   if (btnCopyDiagnostics) {

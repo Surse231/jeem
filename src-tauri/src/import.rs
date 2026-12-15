@@ -16,9 +16,43 @@ fn err(status: u16, code: &str, msg: &str) -> Reply {
     (status, json!({ "success": false, "code": code, "error": msg, "status": status }))
 }
 
+fn decode_gzip_bytes(bytes: &[u8], is_gzip: bool) -> Result<Vec<u8>, u16> {
+    if is_gzip || bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut decoder = flate2::read::GzDecoder::new(bytes);
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut decoder, &mut out).map_err(|_| 502u16)?;
+        Ok(out)
+    } else {
+        Ok(bytes.to_vec())
+    }
+}
+
+async fn response_bytes_gz(r: reqwest::Response) -> Result<Vec<u8>, u16> {
+    let is_gzip = r
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
+    let bytes = r.bytes().await.map_err(|_| 502u16)?;
+    decode_gzip_bytes(&bytes, is_gzip)
+}
+
+async fn response_text_gz(r: reqwest::Response) -> Result<String, u16> {
+    let raw = response_bytes_gz(r).await?;
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
 async fn get_json(ctx: &Ctx, url: &str) -> Option<Value> {
-    let r = ctx.client.get(url).timeout(Duration::from_secs(12)).send().await.ok()?;
-    r.json::<Value>().await.ok()
+    let r = ctx
+        .client
+        .get(url)
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .ok()?;
+    let raw = response_bytes_gz(r).await.ok()?;
+    serde_json::from_slice::<Value>(&raw).ok()
 }
 
 fn between<'a>(body: &'a str, start_marker: &str, end_marker: &str) -> Option<&'a str> {
@@ -39,8 +73,11 @@ fn script_json(body: &str, id: &str) -> Option<Value> {
 
 pub async fn playlist_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     let mut input = input.trim().to_string();
-    if let Ok(short_url) = crate::net::validate_host_url(&input, &["on.soundcloud.com", "soundcloud.app.goo.gl", "link.deezer.com"]) {
-        if let Ok(r) = ctx.client.get(short_url).send().await {
+    if let Ok(short_url) = crate::net::validate_host_url(
+        &input,
+        &["on.soundcloud.com", "soundcloud.app.goo.gl", "link.deezer.com", "deezer.page.link", "spotify.link", "spoti.fi"],
+    ) {
+        if let Ok(r) = ctx.client.get(short_url).timeout(Duration::from_secs(15)).send().await {
             input = r.url().to_string();
         }
     }
@@ -53,6 +90,12 @@ pub async fn playlist_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
 
     if is("spotify.com") {
         return spotify_import(ctx, &input).await;
+    }
+    if is("music.apple.com") {
+        return apple_import(ctx, &input).await;
+    }
+    if is("music.yandex.ru") || is("music.yandex.by") || is("music.yandex.kz") || is("music.yandex.com") {
+        return yandex_import(ctx, &input).await;
     }
     if is("deezer.com") {
         return deezer_import(ctx, parsed.path()).await;
@@ -86,7 +129,7 @@ pub async fn playlist_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     for item in &entries {
         let id = s(item.get("id"));
         let title = s(item.get("title"));
-        if id.is_empty() || title == "[Private video]" || title == "[Deleted video]" {
+        if id.is_empty() || title == "[Private video]" || title == "[Deleted video]" || title == "[Unavailable video]" {
             continue;
         }
         let url = if youtube {
@@ -136,15 +179,25 @@ pub async fn playlist_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
 }
 
 async fn deezer_import(ctx: &Arc<Ctx>, path: &str) -> Reply {
-    let id: String = path
-        .split("/playlist/")
-        .nth(1)
-        .map(|r| r.chars().take_while(|c| c.is_ascii_digit()).collect())
-        .unwrap_or_default();
+    let extract_id = |seg: &str| -> String {
+        path.split(seg)
+            .nth(1)
+            .map(|r| r.chars().take_while(|c| c.is_ascii_digit()).collect())
+            .unwrap_or_default()
+    };
+    let (kind, id) = {
+        let pid = extract_id("/playlist/");
+        if !pid.is_empty() {
+            ("playlist", pid)
+        } else {
+            let aid = extract_id("/album/");
+            if !aid.is_empty() { ("album", aid) } else { ("", String::new()) }
+        }
+    };
     if id.is_empty() {
         return err(400, "unsupported", "Unsupported Deezer link");
     }
-    let Some(pl) = get_json(ctx, &format!("https://api.deezer.com/playlist/{id}")).await else {
+    let Some(pl) = get_json(ctx, &format!("https://api.deezer.com/{kind}/{id}")).await else {
         return err(502, "import_failed", "Deezer playlist was not found");
     };
     if pl.get("error").is_some() || pl.get("id").is_none() {
@@ -161,6 +214,11 @@ async fn deezer_import(ctx: &Arc<Ctx>, path: &str) -> Reply {
         next = s(page.get("next")).to_string();
         pages += 1;
     }
+    let cover = ["picture_xl", "picture_big", "picture", "cover_xl", "cover_big", "cover"]
+        .iter()
+        .map(|k| s(pl.get(*k)))
+        .find(|v| !v.is_empty())
+        .unwrap_or("");
     let tracks: Vec<Value> = items
         .iter()
         .filter(|t| t.get("id").is_some() && !s(t.get("title")).is_empty() && !s(t.pointer("/artist/name")).is_empty())
@@ -169,7 +227,7 @@ async fn deezer_import(ctx: &Arc<Ctx>, path: &str) -> Reply {
                 .iter()
                 .map(|k| s(t.pointer(&format!("/album/{k}"))))
                 .find(|v| !v.is_empty())
-                .unwrap_or("");
+                .unwrap_or(cover);
             json!({
                 "id": t.get("id").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default(),
                 "title": s(t.get("title")), "artist": s(t.pointer("/artist/name")),
@@ -182,33 +240,48 @@ async fn deezer_import(ctx: &Arc<Ctx>, path: &str) -> Reply {
     if tracks.is_empty() {
         return err(502, "import_failed", "No tracks found in this Deezer playlist");
     }
-    let cover = ["picture_xl", "picture_big", "picture"].iter().map(|k| s(pl.get(*k))).find(|v| !v.is_empty()).unwrap_or("");
     (200, json!({ "success": true, "name": s(pl.get("title")), "cover": cover, "tracks": tracks }))
 }
 
 /* ---------- Spotify: the public embed page only (up to 100 tracks) ---------- */
 
 pub async fn spotify_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
-    let id: String = input
-        .split("playlist/")
-        .nth(1)
-        .or_else(|| input.split("spotify:playlist:").nth(1))
-        .map(|r| r.chars().take_while(|c| c.is_ascii_alphanumeric()).collect())
-        .unwrap_or_default();
-    if id.len() != 22 {
-        return err(400, "spotify_error", "Invalid Spotify playlist URL");
+    let mut input = input.trim().to_string();
+    if let Ok(short_url) = crate::net::validate_host_url(&input, &["spotify.link", "spoti.fi"]) {
+        if let Ok(r) = ctx.client.get(short_url).timeout(Duration::from_secs(15)).send().await {
+            input = r.url().to_string();
+        }
     }
-    if let Some(full) = crate::spotify::playlist(ctx, &id).await {
-        return (200, full);
+    let kind_id = [
+        ("playlist", "playlist/"),
+        ("playlist", "spotify:playlist:"),
+        ("album", "album/"),
+        ("album", "spotify:album:"),
+        ("track", "track/"),
+        ("track", "spotify:track:"),
+    ]
+    .iter()
+    .find_map(|(kind, marker)| {
+        let id: String = input.split(marker).nth(1)?.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        (id.len() == 22).then_some((*kind, id))
+    });
+    let Some((kind, id)) = kind_id else {
+        return err(400, "spotify_error", "Invalid Spotify playlist URL");
+    };
+    if kind == "playlist" {
+        if let Some(full) = crate::spotify::playlist(ctx, &id).await {
+            return (200, full);
+        }
     }
     let resp = ctx
         .client
-        .get(format!("https://open.spotify.com/embed/playlist/{id}"))
+        .get(format!("https://open.spotify.com/embed/{kind}/{id}"))
         .header("Accept-Language", "en-US,en;q=0.9")
-        .timeout(Duration::from_secs(15))
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .timeout(Duration::from_secs(30))
         .send()
         .await;
-    let Ok(resp) = resp else { return err(500, "spotify_error", "Network error connecting to Spotify") };
+    let Ok(resp) = resp else { return err(504, "spotify_error", "Network error connecting to Spotify") };
     let status = resp.status().as_u16();
     match status {
         404 => return err(404, "spotify_not_found", "Playlist not found"),
@@ -217,7 +290,7 @@ pub async fn spotify_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
         200 => {}
         _ => return err(status, "spotify_error", &format!("Spotify returned status {status}")),
     }
-    let body = resp.text().await.unwrap_or_default();
+    let body = response_text_gz(resp).await.unwrap_or_default();
     let Some(data) = script_json(&body, "__NEXT_DATA__") else {
         let private = body.to_lowercase().contains("private");
         return err(403, if private { "spotify_forbidden" } else { "spotify_error" }, if private { "Private playlist" } else { "Could not parse playlist" });
@@ -234,7 +307,7 @@ pub async fn spotify_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
         .map(String::from)
         .or_else(|| between(&body, "property=\"og:image\" content=\"", "\"").map(String::from))
         .unwrap_or_default();
-    let tracks: Vec<Value> = entity
+    let mut tracks: Vec<Value> = entity
         .get("trackList")
         .and_then(Value::as_array)
         .map(|list| {
@@ -246,7 +319,10 @@ pub async fn spotify_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
                         return None;
                     }
                     let ms = t.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
-                    let art = s(t.get("image"));
+                    let art = {
+                        let a = s(t.get("image"));
+                        if a.is_empty() { cover.as_str() } else { a }
+                    };
                     Some(json!({
                         "title": title, "artist": s(t.get("subtitle")).trim(),
                         "duration": (ms / 1000.0).round(), "thumbnail": art, "cover": art,
@@ -256,6 +332,21 @@ pub async fn spotify_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
                 .collect()
         })
         .unwrap_or_default();
+    if tracks.is_empty() && kind == "track" {
+        let title = s(entity.get("name")).trim().to_string();
+        if !title.is_empty() {
+            let artist = entity
+                .get("artists")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().map(|x| s(x.get("name"))).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", "))
+                .unwrap_or_default();
+            let ms = entity.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+            tracks.push(json!({
+                "title": title, "artist": artist, "duration": (ms / 1000.0).round(),
+                "thumbnail": cover, "cover": cover
+            }));
+        }
+    }
     if tracks.is_empty() {
         let private = body.to_lowercase().contains("private");
         return err(403, if private { "spotify_forbidden" } else { "spotify_error" }, if private { "Private playlist" } else { "Could not read tracks" });
@@ -380,15 +471,24 @@ pub async fn apple_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     if !apple_url.path().contains("pl.") {
         return err(400, "invalid", "Invalid Apple Music playlist URL");
     }
-    let resp = ctx.client.get(apple_url).header("Accept-Language", "en-US,en;q=0.9").timeout(Duration::from_secs(15)).send().await;
+    let resp = ctx
+        .client
+        .get(apple_url)
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await;
     let Ok(resp) = resp else { return err(504, "network", "network") };
-    match resp.status().as_u16() {
+    let status = resp.status().as_u16();
+    match status {
         404 => return err(404, "not_found", "not_found"),
         429 => return err(429, "rate_limit", "rate_limit"),
         401 | 403 => return err(403, "private", "private"),
-        _ => {}
+        200 => {}
+        _ => return err(status, "apple_error", &format!("Apple Music returned status {status}")),
     }
-    let body = resp.text().await.unwrap_or_default();
+    let body = response_text_gz(resp).await.unwrap_or_default();
     let parsed = script_json(&body, "serialized-server-data").or_else(|| script_json(&body, "schema:music-playlist"));
     let Some(parsed) = parsed else { return err(403, "private", "private") };
     let mut w = AppleWalk { tracks: Vec::new(), seen: Default::default(), title: String::new(), cover: String::new(), total: 0 };
@@ -410,20 +510,26 @@ pub async fn apple_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
 
 const YANDEX_API: &str = "https://api.music.yandex.net";
 
+async fn yandex_decode_json(r: reqwest::Response) -> Result<Value, u16> {
+    let raw = response_bytes_gz(r).await?;
+    serde_json::from_slice::<Value>(&raw).map_err(|_| 502u16)
+}
+
 async fn yandex_get(ctx: &Ctx, path: &str) -> Result<Value, u16> {
     let r = ctx
         .client
         .get(format!("{YANDEX_API}{path}"))
         .header("User-Agent", "Yandex-Music-API")
         .header("X-Yandex-Music-Client", "YandexMusicAndroid/24023231")
-        .timeout(Duration::from_secs(15))
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .timeout(Duration::from_secs(60))
         .send()
         .await
         .map_err(|_| 504u16)?;
     if !r.status().is_success() {
         return Err(r.status().as_u16());
     }
-    r.json::<Value>().await.map_err(|_| 502u16)
+    yandex_decode_json(r).await
 }
 
 async fn yandex_tracks_by_ids(ctx: &Ctx, ids: &[String]) -> Vec<Value> {
@@ -434,12 +540,13 @@ async fn yandex_tracks_by_ids(ctx: &Ctx, ids: &[String]) -> Vec<Value> {
             .post(format!("{YANDEX_API}/tracks"))
             .header("User-Agent", "Yandex-Music-API")
             .header("X-Yandex-Music-Client", "YandexMusicAndroid/24023231")
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
             .form(&[("track-ids", chunk.join(","))])
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
             .send()
             .await;
         if let Ok(r) = r {
-            if let Ok(v) = r.json::<Value>().await {
+            if let Ok(v) = yandex_decode_json(r).await {
                 if let Some(a) = v.get("result").and_then(Value::as_array) {
                     out.extend(a.iter().cloned());
                 }
@@ -447,6 +554,26 @@ async fn yandex_tracks_by_ids(ctx: &Ctx, ids: &[String]) -> Vec<Value> {
         }
     }
     out
+}
+
+async fn yandex_resolve_items(ctx: &Ctx, items: &[Value]) -> Vec<Value> {
+    let mut resolved: Vec<Value> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for it in items {
+        if let Some(t) = it.get("track").filter(|t| t.get("title").is_some()) {
+            resolved.push(t.clone());
+        } else if let Some(id) = it.get("id") {
+            let id = id.to_string().trim_matches('"').to_string();
+            missing.push(match it.get("albumId") {
+                Some(a) => format!("{id}:{}", a.to_string().trim_matches('"')),
+                None => id,
+            });
+        }
+    }
+    if !missing.is_empty() {
+        resolved.extend(yandex_tracks_by_ids(ctx, &missing).await);
+    }
+    resolved
 }
 
 fn yandex_cover(uri: &str) -> String {
@@ -488,11 +615,14 @@ pub async fn yandex_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
         401 | 403 => err(403, "private", "private"),
         404 => err(404, "not found", "not found"),
         429 => err(429, "too many requests", "too many requests"),
+        504 => err(504, "timeout", "Yandex Music request timed out"),
         other => err(if other == 0 { 502 } else { other }, "failed", "Failed to fetch from Yandex Music"),
     };
     let text = input.trim();
     let seg = |after: &str| -> Option<String> {
-        text.split(after).nth(1).map(|r| r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.').collect())
+        text.split(after)
+            .nth(1)
+            .map(|r| r.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')).collect())
     };
     let digits = |after: &str| -> Option<String> {
         text.split(after).nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>()).filter(|d| !d.is_empty())
@@ -502,34 +632,35 @@ pub async fn yandex_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     let mut cover = String::new();
     let raw: Vec<Value>;
 
-    if let (Some(user), Some(kind)) = (text.split("users/").nth(1).map(|r| r.split('/').next().unwrap_or("").to_string()), digits("/playlists/")) {
+    let user_kind = text.split("users/").nth(1).and_then(|r| {
+        let user = r.split(['/', '?', '#']).next().unwrap_or("").trim();
+        if user.is_empty() {
+            return None;
+        }
+        if let Some(kind) = digits("/playlists/") {
+            Some((user.to_string(), kind))
+        } else if r.contains("/tracks") {
+            Some((user.to_string(), "3".to_string()))
+        } else {
+            None
+        }
+    });
+
+    if let Some((user, kind)) = user_kind {
         let path = format!("/users/{user}/playlists/{kind}");
         let data = match yandex_get(ctx, &path).await { Ok(d) => d, Err(c) => return fail(c) };
         let r = data.get("result").cloned().unwrap_or(Value::Null);
         name = if s(r.get("title")).is_empty() { name } else { s(r.get("title")).to_string() };
         cover = yandex_cover(s(r.get("ogImage")));
         let items = r.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut resolved: Vec<Value> = Vec::new();
-        let mut missing: Vec<String> = Vec::new();
-        for it in &items {
-            if let Some(t) = it.get("track").filter(|t| t.get("title").is_some()) {
-                resolved.push(t.clone());
-            } else if let Some(id) = it.get("id") {
-                let id = id.to_string().trim_matches('"').to_string();
-                missing.push(match it.get("albumId") { Some(a) => format!("{id}:{}", a.to_string().trim_matches('"')), None => id });
-            }
-        }
-        if !missing.is_empty() {
-            resolved.extend(yandex_tracks_by_ids(ctx, &missing).await);
-        }
-        raw = resolved;
+        raw = yandex_resolve_items(ctx, &items).await;
     } else if let Some(id) = seg("playlists/").filter(|p| p.len() >= 8) {
         let data = match yandex_get(ctx, &format!("/playlist/{id}")).await { Ok(d) => d, Err(c) => return fail(c) };
         let r = data.get("result").cloned().unwrap_or(Value::Null);
         name = if s(r.get("title")).is_empty() { name } else { s(r.get("title")).to_string() };
         cover = yandex_cover(s(r.get("ogImage")));
         let items = r.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
-        raw = items.iter().filter_map(|i| i.get("track").cloned()).collect();
+        raw = yandex_resolve_items(ctx, &items).await;
     } else if let (Some(album), Some(track)) = (digits("album/"), digits("/track/")) {
         raw = yandex_tracks_by_ids(ctx, &[format!("{track}:{album}")]).await;
     } else if let Some(track) = digits("track/") {
@@ -552,4 +683,27 @@ pub async fn yandex_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
         cover = s(tracks[0].get("cover")).to_string();
     }
     (200, json!({ "success": true, "name": name, "cover": cover, "total": raw.len(), "skipped": raw.len() - tracks.len(), "tracks": tracks }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn decode_gzip_bytes_handles_plain_and_gzip() {
+        let payload = br#"{"result":{"title":"Test","tracks":[]}}"#;
+        let plain = decode_gzip_bytes(payload, false).expect("plain payload");
+        assert_eq!(plain, payload);
+
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(payload).unwrap();
+        let gz = enc.finish().unwrap();
+
+        let decoded_header = decode_gzip_bytes(&gz, true).expect("gzip via header");
+        assert_eq!(decoded_header, payload);
+
+        let decoded_magic = decode_gzip_bytes(&gz, false).expect("gzip via magic bytes");
+        assert_eq!(decoded_magic, payload);
+    }
 }

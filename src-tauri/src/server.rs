@@ -439,6 +439,9 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
 
 // Saves a liked track for offline listening; the file is written in the background.
 async fn offline_save(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value {
+    if !shell::get(ctx, "offlineSave").as_bool().unwrap_or(true) {
+        return json!({ "success": true, "disabled": true });
+    }
     let get = |k: &str| q.get(k).cloned().unwrap_or_default();
     let id = get("id");
     if !id.is_empty() && crate::cache::find(ctx, &id).is_some() {
@@ -646,6 +649,10 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             shell::set(ctx, "trayOnClose", json!(arg(0).as_bool().unwrap_or(true)));
             Value::Null
         }
+        "setOfflineSave" => {
+            shell::set(ctx, "offlineSave", json!(arg(0).as_bool().unwrap_or(true)));
+            Value::Null
+        }
         "getMultiInstance" => json!(shell::get(ctx, "multiInstance").as_bool().unwrap_or(false)),
         "setMultiInstance" => {
             shell::set(ctx, "multiInstance", json!(arg(0).as_bool().unwrap_or(false)));
@@ -654,7 +661,14 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         "getGlobalShortcuts" => json!(shell::get(ctx, "globalShortcuts").as_bool().unwrap_or(false)),
         "setGlobalShortcuts" => {
             shell::set(ctx, "globalShortcuts", json!(arg(0).as_bool().unwrap_or(false)));
-            shell::sync_global_shortcuts(ctx);
+            let failed = shell::sync_global_shortcuts(ctx);
+            json!({ "ok": failed.is_empty(), "failed": failed })
+        }
+        "getGlobalShortcutBindings" => shell::get_global_shortcut_bindings(ctx),
+        "setGlobalShortcutBindings" => shell::set_global_shortcut_bindings(ctx, arg(0)),
+        "resetGlobalShortcutBindings" => shell::reset_global_shortcut_bindings(ctx),
+        "setGlobalShortcutsSuspended" => {
+            shell::set_global_shortcuts_suspended(ctx, arg(0).as_bool().unwrap_or(false));
             Value::Null
         }
         "setMediaKeys" => {

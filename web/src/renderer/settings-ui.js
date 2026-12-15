@@ -248,6 +248,7 @@
 
     const genSys = makeGroup('Window & System', [
       byCtrl('btn-tray-on-close'),
+      byId('setting-keyboard-shortcuts'),
       byCtrl('btn-global-shortcuts'),
       byId('setting-win-media-keys'),
       byCtrl('btn-perf-mode'),

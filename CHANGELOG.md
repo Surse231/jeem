@@ -1,3 +1,18 @@
+# Jeem 0.6.6
+
+## Custom keyboard shortcuts
+
+- Rebind any in-app shortcut (17 actions) or global background hotkey (10 actions) to any key or modifier combination (`Ctrl`, `Alt`, `Shift`, `Win`/`Cmd`), including function keys, Numpad, navigation keys, and layout-independent letter keys.
+- Live modifier preview while recording, `Esc` to cancel without closing the modal, automatic conflict reassignment, per-row clear/reset buttons, and full reset to defaults.
+- Quick access from **Settings → General → Window & System** as well as **About**, with global shortcuts safely suspended during capture and synced immediately to Windows.
+
+## Offline library & playlist imports
+
+- Added a setting to toggle automatic offline saving for liked tracks.
+- Improved playlist import reliability with gzip response decoding, short-link expansion (`spotify.link`, `spoti.fi`, `deezer.page.link`), Apple Music and Yandex Music routing, Spotify `/items` fallback, longer timeouts, and localized error messages.
+
+---
+
 # Jeem 0.6.5 · The Community Update
 
 ## Community

@@ -153,8 +153,30 @@ pub async fn vk_import(ctx: &Arc<Ctx>, url: &str, text: &str, name: &str) -> Rep
     let mut raw: Vec<(String, String, u64)> = Vec::new();
     let mut cover = String::new();
     let mut seen = std::collections::HashSet::new();
-    if let Ok(r) = ctx.client.get(parsed_url).header("Accept-Language", "ru,en;q=0.8").timeout(Duration::from_secs(10)).send().await {
-        let html = r.text().await.unwrap_or_default();
+    if let Ok(r) = ctx
+        .client
+        .get(parsed_url)
+        .header("Accept-Language", "ru,en;q=0.8")
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+    {
+        let is_gzip = r
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
+        let bytes = r.bytes().await.unwrap_or_default();
+        let raw_bytes = if is_gzip || bytes.starts_with(&[0x1f, 0x8b]) {
+            let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
+            let mut out = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut decoder, &mut out);
+            out
+        } else {
+            bytes.to_vec()
+        };
+        let html = String::from_utf8_lossy(&raw_bytes).into_owned();
         if let Some(a) = html.find("<title>") {
             if let Some(b) = html[a..].find("</title>") {
                 let t = strip_tags(&html[a + 7..a + b]);

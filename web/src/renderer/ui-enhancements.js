@@ -22,6 +22,7 @@
   // 1. Focus trap + Escape key for all visible modals (fixes background focus leakage & soft-lock).
   function initModalAccessibility() {
     document.addEventListener('keydown', (e) => {
+      if (window.__jeemRecordingShortcut) return;
       const modal = activeModal();
       if (!modal) return;
 

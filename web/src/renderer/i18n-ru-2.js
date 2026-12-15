@@ -179,5 +179,11 @@ window.JEEM_RU_DICT = Object.assign(window.JEEM_RU_DICT || {}, {
   "Delete file": "Удалить файл",
   "Drag to reorder": "Перетащите, чтобы изменить порядок",
   "Move up": "Вверх",
-  "Move down": "Вниз"
+  "Move down": "Вниз",
+  "Can't reach the service. Check your connection": "Не удалось связаться с сервисом. Проверьте подключение",
+  "Too many requests. Try again in a minute": "Слишком много запросов. Повторите через минуту",
+  "Playlist not found. Check the link": "Плейлист не найден. Проверьте ссылку",
+  "Your playlist is private. Make it public and try again": "Плейлист приватный. Сделайте его публичным и попробуйте снова",
+  "Couldn't read this playlist. Check the link": "Не удалось прочитать плейлист. Проверьте ссылку",
+  "Couldn't read this playlist. Try the Export files method": "Не удалось прочитать плейлист. Попробуйте импорт через файлы экспорта"
 });

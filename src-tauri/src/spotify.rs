@@ -173,7 +173,7 @@ async fn api_get(ctx: &Ctx, token: &str, url: &str) -> Result<Value, (u16, Strin
             .client
             .get(url)
             .bearer_auth(token)
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
             .send()
             .await
             .map_err(|e| (502, e.to_string()))?;
@@ -270,7 +270,11 @@ pub async fn library(ctx: &Ctx, likes: bool, playlists: bool) -> (u16, Value) {
 pub async fn playlist(ctx: &Ctx, id: &str) -> Option<Value> {
     let token = access_token(ctx).await.ok()?;
     let info = api_get(ctx, &token, &format!("https://api.spotify.com/v1/playlists/{id}?fields=name,images")).await.ok()?;
-    let mut tracks = all_tracks(ctx, &token, &format!("https://api.spotify.com/v1/playlists/{id}/tracks?limit=100"), usize::MAX).await.ok()?;
+    let mut tracks = match all_tracks(ctx, &token, &format!("https://api.spotify.com/v1/playlists/{id}/items?limit=100"), usize::MAX).await {
+        Err((400 | 404, _)) => all_tracks(ctx, &token, &format!("https://api.spotify.com/v1/playlists/{id}/tracks?limit=100"), usize::MAX).await.ok()?,
+        Ok(t) => t,
+        Err(_) => return None,
+    };
     if tracks.is_empty() {
         return None;
     }

@@ -89,6 +89,7 @@
     [/^Remove (.+) from (.+)$/, (a, b) => `Убрать «${a}» из «${b}»`, true],
     [/^Add (.+) to (.+)$/, (a, b) => `Добавить «${a}» в «${b}»`, true],
     [/^Similar to (.+)$/, (a) => `Похоже на ${a}`],
+    [/^Reassigned from "(.+)"$/, (a) => `Переназначено с «${translate(a) || a}»`],
   ];
 
   let prefixes = null;

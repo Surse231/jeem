@@ -2121,18 +2121,20 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
 
             <div class="setting-item" id="offline-storage-item">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                  <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--md-sys-color-surface-container-high); display: flex; align-items: center; justify-content: center; color: var(--md-sys-color-primary);">
+                <div style="display: flex; align-items: center; gap: 12px; min-width: 0;">
+                  <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--md-sys-color-surface-container-high); display: flex; align-items: center; justify-content: center; color: var(--md-sys-color-primary); flex-shrink: 0;">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   </div>
-                  <div style="display: flex; flex-direction: column;">
+                  <div style="display: flex; flex-direction: column; min-width: 0;">
                     <span class="setting-name">Offline library</span>
-                    <span id="offline-library-size" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Calculating...</span>
+                    <span class="setting-hint" data-i18n>Save liked tracks for offline listening</span>
+                    <span id="offline-library-size" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline); font-variant-numeric: tabular-nums;">Calculating...</span>
                   </div>
                 </div>
-                <div style="display: flex; align-items: center; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
                   <button class="btn-outline-pill" id="btn-view-offline" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));"><span data-i18n>View</span></button>
                   <button class="btn-outline-pill" id="btn-clear-offline" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));">Clear</button>
+                  <button type="button" class="effect-switch-btn active" id="btn-offline-save-toggle" role="switch" aria-checked="true" title="Save liked tracks to offline library" aria-label="Save liked tracks to offline library" style="margin-left: 4px;"><span class="thumb"></span></button>
                 </div>
               </div>
             </div>
@@ -2301,13 +2303,26 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                   </div>
 
 
+                  <div class="setting-item" id="setting-keyboard-shortcuts">
+                    <div class="setting-item-top" style="align-items: center;">
+                      <div style="display: flex; flex-direction: column; gap: 2px;">
+                        <span class="setting-name" data-i18n>Keyboard shortcuts</span>
+                        <span class="setting-hint" data-i18n>Customize in-app and background hotkeys</span>
+                      </div>
+                      <button type="button" class="btn-outline-pill" id="btn-open-shortcuts-general" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));" data-i18n>Edit binds</button>
+                    </div>
+                  </div>
+
                   <div class="setting-item">
                     <div class="setting-item-top" style="align-items: center;">
                       <div style="display: flex; flex-direction: column; gap: 2px;">
                         <span class="setting-name" data-i18n>Global keyboard shortcuts</span>
-                        <span class="setting-hint" data-i18n>Control Jeem in background: Ctrl+Shift+Space (Play/Pause), Ctrl+Shift+Left/Right (Prev/Next), Ctrl+Shift+Up/Down (+5s/-5s)</span>
+                        <span class="setting-hint" id="global-shortcuts-hint" data-i18n>Control Jeem in background with customizable global hotkeys</span>
                       </div>
-                      <button type="button" class="effect-switch-btn" id="btn-global-shortcuts"><span class="thumb"></span></button>
+                      <div style="display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
+                        <button type="button" class="btn-outline-pill" id="btn-edit-global-shortcuts" style="padding: 5px 12px; font-size: calc(12px * var(--font-scale, 1));" data-i18n>Edit binds</button>
+                        <button type="button" class="effect-switch-btn" id="btn-global-shortcuts"><span class="thumb"></span></button>
+                      </div>
                     </div>
                   </div>
 
@@ -3739,30 +3754,29 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
   </div>
 
   <div class="modal-backdrop hidden" id="shortcuts-modal">
-    <div class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="shortcuts-modal-title" style="width: 440px; max-width: 90vw; max-height: 80vh; display: flex; flex-direction: column;">
-      <div class="dialog-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+    <div class="dialog-card shortcuts-modal-card" role="dialog" aria-modal="true" aria-labelledby="shortcuts-modal-title">
+      <div class="dialog-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
         <h3 id="shortcuts-modal-title" style="margin: 0;">Keyboard shortcuts</h3>
         <button class="btn-icon-pill" id="btn-close-shortcuts-modal" type="button" title="Close" aria-label="Close">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
-      <div style="overflow-y: auto; display: flex; flex-direction: column; gap: 8px; font-size: calc(13px * var(--font-scale, 1)); padding-right: 4px;">
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Play / Pause</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap wide">Space</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Next / Previous</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap wide">Ctrl</span><span class="keycap-plus">+</span><span class="keycap">→</span><span class="keycap-plus">/</span><span class="keycap wide">Ctrl</span><span class="keycap-plus">+</span><span class="keycap">←</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Seek ±5s</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap wide">Shift</span><span class="keycap-plus">+</span><span class="keycap">→</span><span class="keycap-plus">/</span><span class="keycap wide">Shift</span><span class="keycap-plus">+</span><span class="keycap">←</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Volume ±5%</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap wide">Ctrl</span><span class="keycap-plus">+</span><span class="keycap">↑</span><span class="keycap-plus">/</span><span class="keycap wide">Ctrl</span><span class="keycap-plus">+</span><span class="keycap">↓</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Mute / Unmute</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap">M</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Like the track</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap wide">Ctrl</span><span class="keycap-plus">+</span><span class="keycap">L</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Not for me (My Vibe)</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap wide">Ctrl</span><span class="keycap-plus">+</span><span class="keycap wide">Shift</span><span class="keycap-plus">+</span><span class="keycap">L</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Shuffle</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap">H</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Repeat</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap">R</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Lyrics</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap">L</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Queue</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap">Q</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>TV Karaoke</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap">F</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Mini player</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap">P</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Search</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap wide">Ctrl</span><span class="keycap-plus">+</span><span class="keycap">K</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Back / Forward (mouse side buttons)</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap wide">Back</span><span class="keycap-plus">/</span><span class="keycap wide">Forward</span></div></div>
-        <div style="display: flex; justify-content: space-between; align-items: center;"><span>Close / Blur</span><div style="display: flex; align-items: center; gap: 6px;"><span class="keycap wide">Esc</span></div></div>
+      <div class="shortcuts-tabs" id="shortcuts-tabs" role="tablist">
+        <button type="button" class="settings-subtab-btn active" role="tab" aria-selected="true" data-shortcuts-tab="app" data-i18n>In-app</button>
+        <button type="button" class="settings-subtab-btn" role="tab" aria-selected="false" data-shortcuts-tab="global" data-i18n>Global (background)</button>
+      </div>
+      <p class="shortcuts-hint" data-i18n>Click any binding and press a key or combo. Esc cancels.</p>
+      <div class="shortcuts-global-bar hidden" id="shortcuts-global-bar">
+        <div class="shortcuts-global-bar-copy">
+          <span class="shortcuts-global-bar-title" data-i18n>Enable global shortcuts</span>
+          <span class="shortcuts-global-bar-desc" data-i18n>Works even when Jeem is minimized or in background</span>
+        </div>
+        <button type="button" class="effect-switch-btn" id="btn-modal-global-shortcuts"><span class="thumb"></span></button>
+      </div>
+      <div class="shortcuts-list" id="shortcuts-list"></div>
+      <div class="shortcuts-footer">
+        <span class="shortcuts-fixed-note" id="shortcuts-fixed-note" data-i18n>Fixed: Esc (Close / Blur), Mouse Back / Forward</span>
+        <button type="button" class="btn-outline-pill shortcuts-reset-btn" id="btn-reset-shortcuts" data-i18n>Reset defaults</button>
       </div>
     </div>
   </div>
