@@ -417,7 +417,7 @@
       <strong>${esc(r.title)}</strong><small>${esc(r.artist)}</small><small>${esc(formatReleaseDate(r))}</small></button>`).join(''));
   }
 
-  let seed = '', seedId = '', pending = false;
+  let seed = '', seedId = '', pending = false, trendingBusy = false;
   function renderSimilar() {
     const actions = `<button data-act="radio">${icon('play')}${tr('Радио','Radio')}</button>` +
       button('refresh',tr('Обновить','Refresh'),'refresh',pending?'disabled':'');
@@ -443,7 +443,8 @@
     const arrows = rest.length
       ? `<span class="hw-arrows">${button('prev',tr('Назад','Previous'),'prev')}${button('next',tr('Далее','Next'),'next')}</span>`
       : '';
-    const actions = `<button type="button" data-act="trend-all">${icon('play')}${tr('Слушать чарт','Play chart')}</button>`;
+    const actions = `<button type="button" data-act="trend-all">${icon('play')}${tr('Слушать чарт','Play chart')}</button>` +
+      button('trend-refresh',tr('Обновить чарт','Refresh chart'),'refresh',trendingBusy?'disabled':'');
     node.innerHTML = `<header><h2>${esc(label('trending'))}</h2>${actions}${arrows}</header>
       <div class="hw-trend-layout${rest.length ? '' : ' hw-trend-solo'}">
         <div class="hw-trend-lead" data-i="0">
@@ -585,8 +586,14 @@
     if (visible('trending')) {
       renderTrending();
       request('trending',state.region,async () => {
-        await b.loadTrending();
-        return b.getTrendingCached();
+        trendingBusy = true;
+        renderTrending();
+        try {
+          await b.loadTrending(force);
+          return b.getTrendingCached();
+        } finally {
+          trendingBusy = false;
+        }
       },renderTrending,force);
     }
     const artists = b.getListenedArtists();
@@ -819,6 +826,20 @@
       case 'related': play(related,i); break;
       case 'trend': play(trending,i); break;
       case 'trend-all': play(trending,0); break;
+      case 'trend-refresh':
+        if (!trendingBusy) {
+          trendingBusy = true;
+          renderTrending();
+          request('trending', b.getState().region, async () => {
+            try {
+              await b.loadTrending(true);
+              return b.getTrendingCached();
+            } finally {
+              trendingBusy = false;
+            }
+          }, renderTrending, true);
+        }
+        break;
       case 'trend-like': b.toggleFavorite(trending[i]); break;
       case 'trend-more': b.contextMenu(e,trending[i]); break;
       case 'refresh': loadSimilar(true); break;
@@ -967,8 +988,31 @@
       pointer = null;
       targetStrength = 0;
     }
+    const LINES = 28;
+    const STEPS = 72;
+    const uArr = new Float32Array(STEPS + 1);
+    const envArr = new Float32Array(STEPS + 1);
+    const u83Arr = new Float32Array(STEPS + 1);
+    const u13Arr = new Float32Array(STEPS + 1);
+    const u5Arr = new Float32Array(STEPS + 1);
+    const pxArr = new Float32Array(STEPS + 1);
+    for (let j = 0; j <= STEPS; j++) {
+      const u = j / STEPS;
+      uArr[j] = u;
+      envArr[j] = Math.sin(Math.PI * u);
+      u83Arr[j] = u * 8.3;
+      u13Arr[j] = u * 13;
+      u5Arr[j] = u * 5;
+    }
+    function canAnimate() {
+      if (reduced()) return false;
+      if (document.hidden || window.__jeemWindowVisible === false) return false;
+      const cl = document.body.classList;
+      if (cl.contains('hidden-window') || cl.contains('perf') || cl.contains('unfocused')) return false;
+      return true;
+    }
     function resize() {
-      const ratio = Math.min(devicePixelRatio || 1,1.5);
+      const ratio = Math.min(devicePixelRatio || 1, 1.25);
       const style = getComputedStyle(canvas);
       const width = Math.round(canvas.clientWidth * ratio);
       const height = Math.round(canvas.clientHeight * ratio);
@@ -977,6 +1021,7 @@
       palette = key;
       canvas.width = width;
       canvas.height = height;
+      for (let j = 0; j <= STEPS; j++) pxArr[j] = uArr[j] * width;
       gradient = ctx.createLinearGradient(0,0,canvas.width,canvas.height);
       gradient.addColorStop(0,style.color || '#b49cff');
       gradient.addColorStop(.46,style.outlineColor || '#61e3ee');
@@ -986,11 +1031,12 @@
     }
     function draw(ms) {
       const w = canvas.width, h = canvas.height;
-      const animate = !reduced();
+      const animate = canAnimate();
       if (animate) frame = requestAnimationFrame(draw);
-      const minStep = pointer || strength > .01 ? 15 : 32;
+      const isPlaying = !!(bridge()?.getState?.().isPlaying);
+      const minStep = pointer || strength > .01 ? 16 : (isPlaying ? 42 : 66);
       if (last && ms - last < minStep) return;
-      const elapsed = last ? Math.min(60, ms - last) : 16;
+      const elapsed = last ? Math.min(80, ms - last) : 16;
       if (animate) phase += elapsed*.00077;
       last = ms;
       pulse = animate ? pulse + (bridge().getPulse()-pulse)*.2 : 0;
@@ -1013,24 +1059,30 @@
       const aspect = h > 0 ? w / h : 2;
       const interactive = strength >= .003;
       const invTwoSigmaSq = 1 / (2 * .38 * .38);
-      for (let i=0;i<39;i++) {
-        const v=i/38;
-        ctx.globalAlpha=.24+.65*Math.pow(Math.cos(v*6.28+phase*.65),4);
+      const amp = .2 + .08 * pulse;
+      const phase68 = phase * .68;
+      for (let i=0;i<LINES;i++) {
+        const v=i/(LINES - 1);
+        const c = Math.cos(v*6.28+phase*.65);
+        const c2 = c * c;
+        ctx.globalAlpha=.24+.65*c2*c2;
+        const v38 = v * 3.8;
+        const v17 = v * 1.7;
+        const vShift = .18 * (v - .5);
         ctx.beginPath();
-        for (let j=0;j<=122;j++) {
-          const u=j/122;
-          const envelope=Math.sin(Math.PI*u);
-          const twist= Math.sin(phase+u*5)*.75;
-          let y=.51+envelope*((.2+.08*pulse)*Math.sin(u*8.3+phase+v*3.8+twist)
-            +.105*Math.cos(u*13-phase*.68+v*1.7)+.18*(v-.5));
+        for (let j=0;j<=STEPS;j++) {
+          const envelope = envArr[j];
+          const twist = Math.sin(phase + u5Arr[j]) * .75;
+          let y = .51 + envelope * (amp * Math.sin(u83Arr[j] + phase + v38 + twist)
+            + .105 * Math.cos(u13Arr[j] - phase68 + v17) + vShift);
           if (interactive) {
-            const dx = (u - pointerX) * aspect;
+            const dx = (uArr[j] - pointerX) * aspect;
             const dy = y - pointerY;
             const influence = Math.exp(-(dx * dx + dy * dy) * invTwoSigmaSq);
             const pull = strength * influence * .46 * (.25 + .75 * envelope);
             y += (pointerY - y) * pull;
           }
-          const px = u*w, py = y*h;
+          const px = pxArr[j], py = y * h;
           if (j === 0) ctx.moveTo(px,py);
           else ctx.lineTo(px,py);
         }
@@ -1039,9 +1091,14 @@
     }
     function run() {
       cancelAnimationFrame(frame);
-      if (active && !document.hidden && gradient) {
+      frame = 0;
+      if (active && gradient && canvas.width > 0 && canvas.height > 0) {
         last = 0;
-        frame=requestAnimationFrame(draw);
+        if (canAnimate()) {
+          frame = requestAnimationFrame(draw);
+        } else if (!document.hidden && window.__jeemWindowVisible !== false && !document.body.classList.contains('hidden-window')) {
+          draw(performance.now());
+        }
       }
     }
     const observer=new IntersectionObserver(([entry])=>{active=entry.isIntersecting;run();});
@@ -1050,7 +1107,10 @@
     size.observe(canvas);
     const theme=new MutationObserver(resize);
     for (const node of [document.body,document.documentElement]) theme.observe(node,{attributes:true,attributeFilter:['class','style','data-ui-style','data-theme']});
+    const unsubVis = window.electronAPI?.onWindowVisibility?.(run);
     document.addEventListener('visibilitychange',run);
+    window.addEventListener('focus',run);
+    window.addEventListener('blur',run);
     motion.addEventListener('change',run);
     intro.addEventListener('pointermove',movePointer);
     intro.addEventListener('pointerleave',clearPointer);
@@ -1058,7 +1118,10 @@
     stopCanvas=()=>{
       cancelAnimationFrame(frame);
       observer.disconnect(); size.disconnect(); theme.disconnect();
+      if (typeof unsubVis === 'function') unsubVis();
       document.removeEventListener('visibilitychange',run);
+      window.removeEventListener('focus',run);
+      window.removeEventListener('blur',run);
       motion.removeEventListener('change',run);
       intro.removeEventListener('pointermove',movePointer);
       intro.removeEventListener('pointerleave',clearPointer);

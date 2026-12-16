@@ -15,7 +15,7 @@
   }
 
   function activeModal() {
-    const modals = Array.from(document.querySelectorAll('.modal-backdrop.visible'));
+    const modals = Array.from(document.querySelectorAll('.modal-backdrop.visible:not(.hidden)'));
     return modals.length ? modals[modals.length - 1] : null;
   }
 
@@ -27,11 +27,20 @@
       if (!modal) return;
 
       if (e.key === 'Escape') {
+        if (typeof modal._onCancel === 'function') {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          modal._onCancel();
+          return;
+        }
         const closeBtn = modal.querySelector(
           '#btn-close-tools-modal, #btn-dismiss-tools-modal, .modal-close-btn, [id*="close"], [id*="cancel"]'
         );
         if (closeBtn && closeBtn.offsetParent !== null) {
           e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
           closeBtn.click();
         }
         return;
@@ -128,8 +137,8 @@
       // Localize default "User" label in Russian when no custom nickname is set.
       const isRu = localStorage.getItem('jeem_ui_lang') === 'ru';
       const customNick = (localStorage.getItem('jeem_user_nickname') || '').trim();
-      if (!customNick || customNick === 'User') {
-        ['settings-nav-account-name', 'nav-profile-label'].forEach((id) => {
+      if (!customNick || customNick === 'User' || customNick === 'Пользователь') {
+        ['settings-nav-account-name', 'nav-profile-label', 'profile-nick'].forEach((id) => {
           const el = document.getElementById(id);
           if (!el) return;
           const cur = (el.textContent || '').trim();
@@ -141,7 +150,7 @@
 
     const bodyMo = new MutationObserver(() => syncDynamicLabels());
     bodyMo.observe(document.body, { childList: true, subtree: false });
-    ['settings-nav-account-name', 'nav-profile-label'].forEach((id) => {
+    ['settings-nav-account-name', 'nav-profile-label', 'profile-nick'].forEach((id) => {
       const el = document.getElementById(id);
       if (el) {
         const mo = new MutationObserver(() => syncDynamicLabels());
@@ -155,6 +164,7 @@
     }
     syncDynamicLabels();
     window.addEventListener('storage', syncDynamicLabels);
+    window.addEventListener('jeem:langchange', syncDynamicLabels);
     document.addEventListener('click', (e) => {
       if (e.target && e.target.closest && e.target.closest('#ui-lang-dropdown, #setting-ui-lang-row')) {
         setTimeout(syncDynamicLabels, 120);

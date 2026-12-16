@@ -34,16 +34,168 @@ pub fn set(ctx: &Ctx, key: &str, value: Value) {
 }
 
 pub fn emit(app: &AppHandle, name: &str, data: &str) {
+    if let Some(ctx) = app.try_state::<Arc<Ctx>>() {
+        if ctx.webview_suspended.load(Ordering::Acquire) {
+            resume_webview(&ctx);
+        }
+    }
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.eval(format!("window.__jeemEmit&&window.__jeemEmit('{name}','{data}')"));
+        let name_js = serde_json::to_string(name).unwrap_or_else(|_| "\"\"".into());
+        let data_js = serde_json::to_string(data).unwrap_or_else(|_| "\"\"".into());
+        let _ = w.eval(format!("window.__jeemEmit&&window.__jeemEmit({name_js},{data_js})"));
     }
 }
 
 pub fn show_main(app: &AppHandle) {
+    if let Some(ctx) = app.try_state::<Arc<Ctx>>() {
+        on_window_visibility_changed(&ctx, true);
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+    }
+}
+
+/* ---------- WebView2 memory & background suspension (Windows) ---------- */
+
+#[cfg(target_os = "windows")]
+fn set_webview_low_memory(w: &tauri::WebviewWindow, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    };
+    use windows_core::Interface;
+
+    let _ = w.with_webview(move |wv| unsafe {
+        if let Ok(core) = wv.controller().CoreWebView2() {
+            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                let level = if low {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                };
+                let _ = core19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_webview_low_memory(_w: &tauri::WebviewWindow, _low: bool) {}
+
+#[cfg(target_os = "windows")]
+pub fn try_suspend_webview(ctx: &Arc<Ctx>) {
+    if !ctx.window_hidden.load(Ordering::Relaxed) || ctx.playback_active.load(Ordering::Relaxed) {
+        return;
+    }
+    if ctx.webview_suspended.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(w) = ctx.app.get_webview_window("main") else { return };
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows_core::Interface;
+
+    let ctx_clone = ctx.clone();
+    let _ = w.with_webview(move |wv| unsafe {
+        if let Ok(core) = wv.controller().CoreWebView2() {
+            if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                let core_for_cb = core3.clone();
+                let handler = TrySuspendCompletedHandler::create(Box::new(move |res, is_successful| {
+                    if res.is_ok() && is_successful {
+                        if !ctx_clone.window_hidden.load(Ordering::Acquire)
+                            || ctx_clone.playback_active.load(Ordering::Acquire)
+                        {
+                            let _ = core_for_cb.Resume();
+                        } else {
+                            ctx_clone.webview_suspended.store(true, Ordering::Release);
+                        }
+                    }
+                    Ok(())
+                }));
+                let _ = core3.TrySuspend(&handler);
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn try_suspend_webview(_ctx: &Arc<Ctx>) {}
+
+#[cfg(target_os = "windows")]
+pub fn resume_webview(ctx: &Arc<Ctx>) {
+    if !ctx.webview_suspended.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let Some(w) = ctx.app.get_webview_window("main") else { return };
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows_core::Interface;
+
+    let _ = w.with_webview(move |wv| unsafe {
+        if let Ok(core) = wv.controller().CoreWebView2() {
+            if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                let _ = core3.Resume();
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn resume_webview(_ctx: &Arc<Ctx>) {}
+
+fn schedule_idle_suspend(ctx: &Arc<Ctx>, delay_secs: u64) {
+    let stamp = ctx.suspend_gen.fetch_add(1, Ordering::AcqRel) + 1;
+    let ctx_clone = ctx.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(delay_secs)).await;
+        if ctx_clone.suspend_gen.load(Ordering::Acquire) == stamp
+            && ctx_clone.window_hidden.load(Ordering::Acquire)
+            && !ctx_clone.playback_active.load(Ordering::Acquire)
+        {
+            try_suspend_webview(&ctx_clone);
+        }
+    });
+}
+
+pub fn on_window_visibility_changed(ctx: &Arc<Ctx>, visible: bool) {
+    ctx.suspend_gen.fetch_add(1, Ordering::AcqRel);
+    let prev_hidden = ctx.window_hidden.swap(!visible, Ordering::AcqRel);
+    let Some(w) = ctx.app.get_webview_window("main") else { return };
+    if visible {
+        resume_webview(ctx);
+        set_webview_low_memory(&w, false);
+        if prev_hidden {
+            let _ = w.eval("window.__jeemEmit&&window.__jeemEmit('onWindowVisibility','true')");
+        }
+    } else {
+        if !prev_hidden {
+            let _ = w.eval("window.__jeemEmit&&window.__jeemEmit('onWindowVisibility','false')");
+        }
+        set_webview_low_memory(&w, true);
+        if !ctx.playback_active.load(Ordering::Relaxed) {
+            schedule_idle_suspend(ctx, 4);
+        }
+    }
+}
+
+pub fn set_playback_active(ctx: &Arc<Ctx>, playing: bool) {
+    ctx.suspend_gen.fetch_add(1, Ordering::AcqRel);
+    ctx.playback_active.store(playing, Ordering::Release);
+    if playing {
+        resume_webview(ctx);
+    } else if ctx.window_hidden.load(Ordering::Acquire) {
+        schedule_idle_suspend(ctx, 5);
+    }
+}
+
+pub fn trim_webview_memory(ctx: &Arc<Ctx>) {
+    if !ctx.window_hidden.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(w) = ctx.app.get_webview_window("main") {
+        set_webview_low_memory(&w, true);
     }
 }
 
@@ -161,7 +313,7 @@ pub fn set_mini_lyrics(ctx: &Ctx, enabled: bool) -> bool {
         let _ = w.set_min_size(Some(tauri::LogicalSize::new(320.0, 240.0)));
         let _ = w.set_size(tauri::LogicalSize::new(width, 420.0));
     } else {
-        let _ = w.set_min_size(Some(tauri::LogicalSize::new(320.0, 140.0)));
+        let _ = w.set_min_size(Some(tauri::LogicalSize::new(280.0, 115.0)));
         let _ = w.set_size(tauri::LogicalSize::new(width, 160.0));
     }
     true
@@ -366,6 +518,63 @@ pub fn sync_global_shortcuts(ctx: &Arc<Ctx>) -> Vec<Value> {
     }
     *ctx.registered_global_shortcuts.lock().unwrap() = registered;
     failed
+}
+
+pub fn install_launcher(ctx: &Ctx) -> Value {
+    let Ok(exe) = std::env::current_exe() else {
+        return json!({ "ok": false, "error": "Could not locate application executable" });
+    };
+    let work_dir = exe.parent().map(std::path::PathBuf::from).unwrap_or_else(|| ctx.data_dir.clone());
+
+    #[cfg(windows)]
+    {
+        let desktop_lnk = ctx.app.path().desktop_dir().ok().map(|d| d.join("Jeem.lnk"));
+        let start_menu_lnk = std::env::var_os("APPDATA")
+            .map(std::path::PathBuf::from)
+            .map(|p| p.join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("Jeem.lnk"));
+
+        if desktop_lnk.is_none() && start_menu_lnk.is_none() {
+            return json!({ "ok": false, "error": "Could not resolve Desktop or Start Menu folder" });
+        }
+
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$ws = New-Object -ComObject WScript.Shell
+foreach ($lnk in @($env:JEEM_LNK_DESKTOP, $env:JEEM_LNK_STARTMENU)) {
+  if ($lnk) {
+    $parent = Split-Path -Parent $lnk
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+      New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $s = $ws.CreateShortcut($lnk)
+    $s.TargetPath = $env:JEEM_EXE
+    $s.WorkingDirectory = $env:JEEM_WORKDIR
+    $s.IconLocation = "$($env:JEEM_EXE),0"
+    $s.Description = 'Jeem Music Player'
+    $s.Save()
+  }
+}
+"#;
+        let mut cmd = crate::tools::command("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]);
+        cmd.env("JEEM_EXE", &exe);
+        cmd.env("JEEM_WORKDIR", &work_dir);
+        if let Some(p) = &desktop_lnk {
+            cmd.env("JEEM_LNK_DESKTOP", p);
+        }
+        if let Some(p) = &start_menu_lnk {
+            cmd.env("JEEM_LNK_STARTMENU", p);
+        }
+        match crate::tools::run_cmd_timeout(cmd, std::time::Duration::from_secs(15)) {
+            Ok(_) => json!({ "ok": true }),
+            Err(e) => json!({ "ok": false, "error": e }),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = work_dir;
+        json!({ "ok": false, "error": "Shortcut installer is only implemented on Windows" })
+    }
 }
 
 #[cfg(test)]

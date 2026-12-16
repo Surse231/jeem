@@ -169,9 +169,10 @@ pub async fn vk_import(ctx: &Arc<Ctx>, url: &str, text: &str, name: &str) -> Rep
             .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
         let bytes = r.bytes().await.unwrap_or_default();
         let raw_bytes = if is_gzip || bytes.starts_with(&[0x1f, 0x8b]) {
-            let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
+            let decoder = flate2::read::GzDecoder::new(&bytes[..]);
+            let mut limited = std::io::Read::take(decoder, 16 * 1024 * 1024);
             let mut out = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut decoder, &mut out);
+            let _ = std::io::Read::read_to_end(&mut limited, &mut out);
             out
         } else {
             bytes.to_vec()
@@ -215,7 +216,7 @@ pub async fn vk_import(ctx: &Arc<Ctx>, url: &str, text: &str, name: &str) -> Rep
         let ctx2 = ctx.clone();
         let target = url_str.clone();
         let data = tauri::async_runtime::spawn_blocking(move || -> Option<Value> {
-            let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
+            let mut cmd = tools::ytdlp_command(&ctx2);
             cmd.args(["--flat-playlist", "--dump-single-json", "--no-warnings", "--"]).arg(&target);
             serde_json::from_str(&tools::run_cmd(cmd).ok()?).ok()
         })
@@ -254,7 +255,7 @@ pub async fn tiktok_import(ctx: &Arc<Ctx>, url: &str) -> Reply {
     let url = parsed.to_string();
     let ctx2 = ctx.clone();
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
-        let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
+        let mut cmd = tools::ytdlp_command(&ctx2);
         cmd.args(["--no-playlist", "--dump-single-json", "--no-warnings", "--"]).arg(&url);
         let info: Value = serde_json::from_str(&tools::run_cmd(cmd)?).map_err(|e| e.to_string())?;
         let s = |k: &str| info.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -262,7 +263,7 @@ pub async fn tiktok_import(ctx: &Arc<Ctx>, url: &str) -> Reply {
         let tid = format!("tt_{}", raw_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect::<String>());
         if cache::file_for(&ctx2, &tid).is_none() {
             let out = cache::dir(&ctx2).join(format!("{tid}.%(ext)s"));
-            let mut dl = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
+            let mut dl = tools::ytdlp_command(&ctx2);
             dl.args(["-q", "--no-warnings", "--no-playlist", "-x", "--audio-format", "mp3"]).arg("--ffmpeg-location").arg(&ctx2.tools_dir).arg("-o").arg(out).arg("--").arg(&url);
             tools::run_cmd(dl)?;
         }

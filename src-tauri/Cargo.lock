@@ -1958,7 +1958,7 @@ dependencies = [
 
 [[package]]
 name = "jeem"
-version = "0.6.6"
+version = "0.6.7"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1976,6 +1976,8 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-updater",
  "tokio",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

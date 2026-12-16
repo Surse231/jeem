@@ -46,6 +46,16 @@
     }
   };
 
+  window.__jeemWindowVisible = !document.hidden;
+  const visibilityCallbacks = [];
+  const notifyVisibility = (visible) => {
+    const next = visible === true || visible === 'true';
+    if (next === window.__jeemWindowVisible) return;
+    window.__jeemWindowVisible = next;
+    visibilityCallbacks.forEach((cb) => { try { cb(next); } catch (_) {} });
+  };
+  document.addEventListener('visibilitychange', () => notifyVisibility(!document.hidden));
+
   const own = {
     isWindows: true,
     platform: 'win32',
@@ -57,14 +67,27 @@
       document.documentElement.style.zoom = String(zoom);
     },
     getZoomFactor: () => zoom,
-    clearWebFrameCache: () => {},
-    onWindowVisibility: (cb) => document.addEventListener('visibilitychange', () => cb(!document.hidden)),
+    clearWebFrameCache: () => call('trimWebviewMemory'),
+    onWindowVisibility: (cb) => {
+      if (typeof cb !== 'function') return () => {};
+      visibilityCallbacks.push(cb);
+      return () => {
+        const i = visibilityCallbacks.indexOf(cb);
+        if (i >= 0) visibilityCallbacks.splice(i, 1);
+      };
+    },
     onWelcomeResult: (cb) => {
       call('takeWelcomeResult').then((r) => r && cb(r));
     },
   };
 
-  window.__jeemEmit = (name, data) => (listeners[name] || []).forEach((cb) => { try { cb(data); } catch (_) {} });
+  window.__jeemEmit = (name, data) => {
+    if (name === 'onWindowVisibility') {
+      notifyVisibility(data);
+      return;
+    }
+    (listeners[name] || []).forEach((cb) => { try { cb(data); } catch (_) {} });
+  };
 
   window.electronAPI = new Proxy(own, {
     get(target, prop) {

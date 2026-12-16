@@ -49,23 +49,29 @@ pub async fn import_files(ctx: &Arc<Ctx>) -> Value {
         .flatten()
         .unwrap_or_default();
     let d = dir(ctx);
-    let mut out = Vec::new();
-    for p in picked.into_iter().filter_map(|p| p.into_path().ok()) {
-        let Ok(meta) = std::fs::metadata(&p) else { continue };
-        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let id = format!("local_{}", short_hash(&format!("{name}{}", meta.len())));
-        let file = format!("{id}.{ext}");
-        if !d.join(&file).exists() && std::fs::copy(&p, d.join(&file)).is_err() {
-            continue;
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        let mut out = Vec::new();
+        for p in picked.into_iter().filter_map(|p| p.into_path().ok()) {
+            let Ok(meta) = std::fs::metadata(&p) else { continue };
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let id = format!("local_{}", short_hash(&format!("{name}{}", meta.len())));
+            let file = format!("{id}.{ext}");
+            if !d.join(&file).exists() && std::fs::copy(&p, d.join(&file)).is_err() {
+                continue;
+            }
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            out.push(json!({ "id": id, "file": file, "ext": ext, "name": stem }));
         }
-        let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        out.push(json!({ "id": id, "file": file, "ext": ext, "name": stem }));
-    }
+        out
+    })
+    .await
+    .unwrap_or_default();
     Value::Array(out)
 }
 
 pub fn add(ctx: &Ctx, body: &Value) -> Value {
+    let _lock = ctx.library_lock.lock().unwrap();
     let mut idx = load(ctx);
     let d = dir(ctx);
     let mut count = 0;
@@ -92,6 +98,7 @@ pub fn add(ctx: &Ctx, body: &Value) -> Value {
 }
 
 pub fn update(ctx: &Ctx, body: &Value) -> Value {
+    let _lock = ctx.library_lock.lock().unwrap();
     let mut idx = load(ctx);
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     if let (Some(item), Some(dur)) = (idx.get_mut(id), body.get("duration").and_then(Value::as_f64)) {
@@ -125,6 +132,7 @@ pub fn file_path(ctx: &Ctx, id: &str) -> Option<PathBuf> {
 }
 
 pub fn remove(ctx: &Ctx, body: &Value, query_id: &str) -> Value {
+    let _lock = ctx.library_lock.lock().unwrap();
     let mut idx = load(ctx);
     let d = dir(ctx);
     let kill = |idx: &mut Map<String, Value>, id: &str| {

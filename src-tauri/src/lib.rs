@@ -24,7 +24,7 @@ mod ytm;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -33,7 +33,7 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Webv
 
 pub struct Ctx {
     pub app: AppHandle,
-    pub client: reqwest::Client,
+    pub client: net::HttpClient,
     pub token: String,
     pub port: u16,
     pub data_dir: PathBuf,
@@ -50,6 +50,13 @@ pub struct Ctx {
     pub media_keys_active: AtomicBool,
     pub registered_global_shortcuts: Mutex<Vec<tauri_plugin_global_shortcut::Shortcut>>,
     pub global_shortcuts_suspended: AtomicBool,
+    pub window_hidden: AtomicBool,
+    pub webview_suspended: AtomicBool,
+    pub playback_active: AtomicBool,
+    pub suspend_gen: AtomicU64,
+    pub storage_lock: Mutex<()>,
+    pub library_lock: Mutex<()>,
+    pub analysis_lock: Mutex<()>,
     pub spotify: Mutex<spotify::Auth>,
     pub google: Mutex<google::Pending>,
     pub gsync: Mutex<google::Pending>,
@@ -92,16 +99,29 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 if let Some(ctx) = window.app_handle().try_state::<Arc<Ctx>>() {
                     shell::save_window(&ctx, window);
                     if shell::tray_on_close(&ctx) {
                         api.prevent_close();
                         let _ = window.hide();
+                        shell::on_window_visibility_changed(&ctx, false);
                     }
                 }
             }
+            tauri::WindowEvent::Resized(_) => {
+                if let Some(ctx) = window.app_handle().try_state::<Arc<Ctx>>() {
+                    let minimized = window.is_minimized().unwrap_or(false);
+                    let visible = window.is_visible().unwrap_or(true);
+                    if minimized {
+                        shell::on_window_visibility_changed(&ctx, false);
+                    } else if visible {
+                        shell::on_window_visibility_changed(&ctx, true);
+                    }
+                }
+            }
+            _ => {}
         })
         .setup(|app| {
             // JEEM_DATA_DIR lets a development build run next to the installed app without sharing its data.
@@ -114,7 +134,7 @@ pub fn run() {
             let port = listener.local_addr()?.port();
             let ctx = Arc::new(Ctx {
                 app: app.handle().clone(),
-                client: reqwest::Client::builder().user_agent(ytm::UA).build()?,
+                client: net::HttpClient::new()?,
                 token: random_token(),
                 port,
                 tools_dir: data_dir.join("tools"),
@@ -131,11 +151,19 @@ pub fn run() {
                 media_keys_active: AtomicBool::new(false),
                 registered_global_shortcuts: Mutex::new(Vec::new()),
                 global_shortcuts_suspended: AtomicBool::new(false),
+                window_hidden: AtomicBool::new(false),
+                webview_suspended: AtomicBool::new(false),
+                playback_active: AtomicBool::new(false),
+                suspend_gen: AtomicU64::new(0),
+                storage_lock: Mutex::new(()),
+                library_lock: Mutex::new(()),
+                analysis_lock: Mutex::new(()),
                 spotify: Mutex::new(spotify::Auth::default()),
                 google: Mutex::new(google::Pending::default()),
                 gsync: Mutex::new(google::Pending::default()),
-                allowed_files: Mutex::new(HashMap::new()),
+                allowed_files: Mutex::new(local::load_allowed_files(&data_dir)),
             });
+            net::restore_saved_proxy(&ctx);
             app.manage(ctx.clone());
             tauri::async_runtime::spawn(server::serve(ctx.clone(), listener));
 

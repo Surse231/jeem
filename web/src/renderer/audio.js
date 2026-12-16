@@ -131,6 +131,8 @@
       if (!this.graphInitialized) {
         try {
           this.mediaSource = this.ctx.createMediaElementSource(audioElement);
+          this.sourceMix = this.ctx.createGain();
+          this.mediaSource.connect(this.sourceMix);
 
           this.stdInput = this.ctx.createGain();
           this.hqInput = this.ctx.createGain();
@@ -246,7 +248,6 @@
           this.normLimiter.connect(this.analyserNode);
           this.analyserNode.connect(this.fadeGain);
           this.fadeGain.connect(this.ctx.destination);
-          this.eqHigh.connect(this.levelAnalyser);
 
           this.graphInitialized = true;
           this._updateRouting();
@@ -285,7 +286,7 @@
       this._routingState = stateKey;
 
       try {
-        this.mediaSource.disconnect();
+        this.sourceMix.disconnect();
         this.stdInput.disconnect();
         this.hqLimiter.disconnect();
         this.bus.disconnect();
@@ -302,9 +303,9 @@
 
       const inputNode = isHqOn ? this.hqLimiter : this.stdInput;
       if (isHqOn) {
-        this.mediaSource.connect(this.hqInput);
+        this.sourceMix.connect(this.hqInput);
       } else {
-        this.mediaSource.connect(this.stdInput);
+        this.sourceMix.connect(this.stdInput);
       }
 
       if (isEqOn) {
@@ -315,6 +316,7 @@
       }
 
       this.bus.connect(this.dryGain);
+      if (this.levelAnalyser) this.bus.connect(this.levelAnalyser);
       this.dryGain.connect(this.masterGain);
 
       if (isDistortionOn) {
@@ -335,6 +337,37 @@
       }
 
       this._applyHqParams();
+    }
+
+    attachTailElement(audioEl) {
+      if (!audioEl || !this.ctx || !this.graphInitialized || !this.sourceMix) return false;
+      if (this._tailAttachedEl === audioEl && this.tailGain) return true;
+      try {
+        if (this.tailGain) {
+          try { this.tailGain.disconnect(); } catch (_) {}
+        }
+        if (this.tailSource) {
+          try { this.tailSource.disconnect(); } catch (_) {}
+        }
+        this.tailSource = this.ctx.createMediaElementSource(audioEl);
+        this.tailGain = this.ctx.createGain();
+        this.tailGain.gain.value = 0;
+        this.tailSource.connect(this.tailGain);
+        this.tailGain.connect(this.sourceMix);
+        this._tailAttachedEl = audioEl;
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    setTailGain(val) {
+      if (!this.tailGain || !this.ctx) return;
+      const clamped = Math.max(0, Math.min(1, Number.isFinite(val) ? val : 0));
+      this.tailGain.gain.value = clamped;
+      try {
+        this.tailGain.gain.setValueAtTime(clamped, this.ctx.currentTime);
+      } catch (_) {}
     }
 
     flushEffects() {
@@ -571,6 +604,31 @@
         this.masterGain.gain.exponentialRampToValueAtTime(
           Math.max(0.001, targetVol), this.ctx.currentTime + durationSec
         );
+      }
+    }
+
+    crossfadeIn(durationSec = 4.0) {
+      if (!this.masterGain || !this.ctx) return;
+      const dur = Math.max(0.2, Number(durationSec) || 4.0);
+      const targetVol = (this.isMuted ? 0 : 1) * (Number.isFinite(this.audioSettings.volume) ? this.audioSettings.volume : 1.0);
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      if (targetVol <= 0.001) {
+        this.masterGain.gain.setValueAtTime(0, now);
+        return;
+      }
+      try {
+        const steps = 64;
+        const curve = new Float32Array(steps);
+        for (let i = 0; i < steps; i++) {
+          const p = i / (steps - 1);
+          curve[i] = Math.max(0.0001, Math.sin(p * Math.PI * 0.5) * targetVol);
+        }
+        this.masterGain.gain.setValueAtTime(curve[0], now);
+        this.masterGain.gain.setValueCurveAtTime(curve, now, dur);
+      } catch (_) {
+        this.masterGain.gain.setValueAtTime(0.001, now);
+        this.masterGain.gain.linearRampToValueAtTime(targetVol, now + dur);
       }
     }
 

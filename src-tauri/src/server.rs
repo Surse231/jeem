@@ -132,8 +132,9 @@ async fn handle(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
         return with_security_headers(Response::builder().status(204).body(Body::empty()).unwrap());
     }
     let query = parse_query(parts.uri.query().unwrap_or(""));
-    let resp = if path == "/__file" {
-        local::serve_file(&ctx, &query, &parts.headers).await
+    let is_head = parts.method == Method::HEAD;
+    let resp = if path == "/__file" || path.starts_with("/__file/") {
+        local::serve_file(&ctx, &path, &query, &parts.headers, is_head).await
     } else if let Some(cmd) = path.strip_prefix("/__ipc/") {
         if parts.method != Method::POST || !has_header_token(&ctx, &parts) {
             return with_security_headers(fail(403, "forbidden"));
@@ -150,7 +151,14 @@ async fn handle(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
         if !oauth_cb && !has_api_auth(&ctx, &parts) {
             return with_security_headers(fail(403, "forbidden"));
         }
-        let bytes = axum::body::to_bytes(body, 64 * 1024 * 1024).await.unwrap_or_default();
+        let max_body = if path == "/api/encode" { 256 * 1024 * 1024 } else { 64 * 1024 * 1024 };
+        let bytes = match axum::body::to_bytes(body, max_body).await {
+            Ok(b) => b,
+            Err(e) => {
+                log_line(&ctx, &format!("api request to {path} refused: {e}"));
+                return with_security_headers(fail(413, "request too large"));
+            }
+        };
         api(&ctx, &parts, &query, bytes, &path).await
     } else {
         static_file(&ctx, &path)
@@ -166,10 +174,17 @@ fn static_file(ctx: &Ctx, path: &str) -> Response {
             .body(Body::empty())
             .unwrap();
     }
+    let lookup = if path == "/favicon.ico" { "/assets/jeem.svg" } else { path };
     let resolver = ctx.app.asset_resolver();
-    let asset = resolver.get(path.to_string()).or_else(|| resolver.get(path.trim_start_matches('/').to_string()));
+    let asset = resolver
+        .get(lookup.to_string())
+        .or_else(|| resolver.get(lookup.trim_start_matches('/').to_string()));
     let Some(asset) = asset else {
-        return Response::builder().status(404).body(Body::from("not found")).unwrap();
+        return Response::builder()
+            .status(404)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .body(Body::from("not found"))
+            .unwrap();
     };
     let mut bytes = asset.bytes;
     let is_html = asset.mime_type.starts_with("text/html");
@@ -208,7 +223,7 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
     let get = |k: &str| q.get(k).cloned().unwrap_or_default();
     let num = |k: &str, d: usize| q.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
     match path {
-        "/api/net-check" => ok(json!({ "online": true })),
+        "/api/net-check" => ok(json!({ "online": crate::net::check_online(ctx).await })),
         "/api/video-meta" => ok(ytm::video_meta(ctx, &get("id")).await),
         "/api/tools/status" | "/api/tools-status" => ok(tools::status(ctx)),
         "/api/tools/install" | "/api/tools-install" => {
@@ -220,12 +235,10 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
             ok(ytm::search(ctx, &get("q"), &platform, num("limit", 12).max(1), num("offset", 0)).await)
         }
         "/api/trending" => {
-            let (chart, mut tracks) = ytm::yt_chart(ctx, &get("region")).await;
-            if tracks.is_empty() {
-                tracks = ytm::deezer_chart(ctx, 40).await;
-            }
+            let refresh = matches!(get("refresh").as_str(), "1" | "true");
+            let (chart, source, mut tracks) = ytm::live_chart(ctx, &get("region"), refresh).await;
             tracks.truncate(35);
-            ok(json!({ "success": true, "tracks": tracks, "chart": chart }))
+            ok(json!({ "success": true, "tracks": tracks, "chart": chart, "source": source }))
         }
         "/api/hot" => {
             let limit = num("limit", 12).clamp(1, 25);
@@ -330,13 +343,21 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
         "/api/library-update" => ok(library::update(ctx, &serde_json::from_slice(&body).unwrap_or(Value::Null))),
         "/api/library-remove" => ok(library::remove(ctx, &serde_json::from_slice(&body).unwrap_or(Value::Null), &get("id"))),
         "/api/library-file" => match library::file_path(ctx, &get("id")) {
-            Some(path) => local::serve_trusted_file(path, &parts.headers).await,
+            Some(path) => local::serve_trusted_file(path, &parts.headers, parts.method == Method::HEAD).await,
             None => fail(404, "not found"),
         },
         "/api/track-cover" => ok(extras::track_cover(ctx, &get("artist"), &get("title")).await),
         "/api/prefetch" => {
             let b: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let tracks = b.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut tracks = b.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
+            if tracks.is_empty() && (!get("url").is_empty() || !get("id").is_empty()) {
+                tracks.push(json!({
+                    "id": get("id"),
+                    "url": get("url"),
+                    "title": get("title"),
+                    "artist": get("artist"),
+                }));
+            }
             if !tracks.is_empty() {
                 tauri::async_runtime::spawn(ytm::prefetch(ctx.clone(), tracks));
             }
@@ -355,7 +376,7 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
             None => ok(json!({ "cached": false, "streamUrl": null })),
         },
         "/api/local-track" => match crate::cache::find(ctx, &get("id")) {
-            Some((_, path)) => local::serve_trusted_file(path, &parts.headers).await,
+            Some((_, path)) => local::serve_trusted_file(path, &parts.headers, parts.method == Method::HEAD).await,
             None => fail(404, "not cached"),
         },
         "/api/offline-library" => ok(crate::cache::library(ctx, get("podcasts") == "1")),
@@ -397,7 +418,17 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
             ok(json!({ "success": true }))
         }
         "/api/audio-output-info" => ok(json!({})),
-        "/api/proxy-config" | "/api/proxy-test" => ok(json!({ "success": true })),
+        "/api/proxy-config" => {
+            let b: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let enabled = b.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            let proxy_url = b.get("proxyUrl").and_then(Value::as_str).unwrap_or("");
+            ok(crate::net::configure_proxy(ctx, enabled, proxy_url))
+        }
+        "/api/proxy-test" => {
+            let b: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let proxy_url = b.get("proxyUrl").and_then(Value::as_str).unwrap_or("");
+            ok(crate::net::test_proxy(proxy_url).await)
+        }
         "/api/spotify-auth-start" => reply(spotify::auth_start(ctx, &get("clientId"))),
         "/api/spotify-callback" => {
             let (status, html) = spotify::callback(ctx, q).await;
@@ -444,7 +475,9 @@ async fn offline_save(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value {
     }
     let get = |k: &str| q.get(k).cloned().unwrap_or_default();
     let id = get("id");
-    if !id.is_empty() && crate::cache::find(ctx, &id).is_some() {
+    if (!id.is_empty() && crate::cache::find(ctx, &id).is_some())
+        || crate::cache::find_by_meta(ctx, &get("artist"), &get("title")).is_some()
+    {
         return json!({ "success": true, "downloaded": true });
     }
     let query = format!("{} {}", get("artist"), get("title"));
@@ -512,31 +545,26 @@ async fn podcast_download(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value 
 }
 
 async fn audio_proxy(ctx: &Arc<Ctx>, parts: &Parts, target: &str) -> Response {
-    let Ok(url) = crate::net::validate_public_http_url(target).await else {
-        return fail(400, "bad url");
+    // Range requests are capped so playback starts quickly and seeking stays cheap;
+    // un-ranged fetches (track export, waveform/top-moment analysis) stream the full file.
+    let mut range_hdr: Option<String> = None;
+    if let Some(raw_range) = parts.headers.get(header::RANGE).and_then(|h| h.to_str().ok()) {
+        let spec = raw_range.trim().trim_start_matches("bytes=");
+        let mut it = spec.splitn(2, '-');
+        let start = it.next().and_then(|x| x.trim().parse::<u64>().ok()).unwrap_or(0);
+        let max_end = start.saturating_add(CHUNK - 1);
+        let last = match it.next().and_then(|x| x.trim().parse::<u64>().ok()) {
+            Some(e) if e < start => return fail(416, "invalid range"),
+            Some(e) => e.min(max_end),
+            None => max_end,
+        };
+        range_hdr = Some(format!("bytes={start}-{last}"));
+    }
+    let resp = match crate::net::send_public_get(ctx, target, range_hdr.as_deref(), std::time::Duration::from_secs(45)).await {
+        Ok(r) => r,
+        Err(e) if e.contains("not allowed") || e.contains("invalid") || e.contains("scheme") || e.contains("missing") => return fail(400, "bad url"),
+        Err(_) => return fail(502, "upstream error"),
     };
-    // Range requests are capped so playback starts quickly and seeking stays cheap.
-    let (start, end) = parts
-        .headers
-        .get(header::RANGE)
-        .and_then(|h| h.to_str().ok())
-        .map(|v| {
-            let spec = v.trim().trim_start_matches("bytes=");
-            let mut it = spec.splitn(2, '-');
-            let s = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-            let e = it.next().and_then(|x| x.parse::<u64>().ok());
-            (s, e)
-        })
-        .unwrap_or((0, None));
-    let last = end.map_or(start + CHUNK - 1, |e| e.min(start + CHUNK - 1));
-    let resp = ctx
-        .client
-        .get(url)
-        .header("User-Agent", ytm::UA)
-        .header("Range", format!("bytes={start}-{last}"))
-        .send()
-        .await;
-    let Ok(resp) = resp else { return fail(502, "upstream error") };
     let status = resp.status().as_u16();
     let mut builder = Response::builder().status(status);
     for name in ["content-type", "content-length", "content-range", "accept-ranges"] {
@@ -548,9 +576,9 @@ async fn audio_proxy(ctx: &Arc<Ctx>, parts: &Parts, target: &str) -> Response {
 }
 
 async fn image_proxy(ctx: &Arc<Ctx>, target: &str) -> Response {
-    let Ok(url) = crate::net::validate_public_http_url(target).await else {
+    if crate::net::parse_http_url(target).is_err() {
         return Response::builder().status(400).body(Body::empty()).unwrap();
-    };
+    }
     let dir = ctx.data_dir.join("thumbnails");
     let _ = std::fs::create_dir_all(&dir);
     let key = {
@@ -562,15 +590,22 @@ async fn image_proxy(ctx: &Arc<Ctx>, target: &str) -> Response {
     let cache = dir.join(format!("proxy-{key}.img"));
     let mut bytes = std::fs::read(&cache).ok();
     if bytes.is_none() {
-        if let Ok(r) = ctx.client.get(url).header("User-Agent", ytm::UA).timeout(std::time::Duration::from_secs(6)).send().await {
-            if r.status().is_success() {
-                if let Ok(b) = r.bytes().await {
-                    if b.len() > 500 && b.len() <= 15 * 1024 * 1024 {
-                        let _ = std::fs::write(&cache, &b);
-                        bytes = Some(b.to_vec());
+        match crate::net::send_public_get(ctx, target, None, std::time::Duration::from_secs(6)).await {
+            Ok(r) => {
+                if r.status().is_success() && r.content_length().map_or(true, |l| l <= 15 * 1024 * 1024) {
+                    if let Ok(b) = r.bytes().await {
+                        if b.len() > 500 && b.len() <= 15 * 1024 * 1024 {
+                            let _ = std::fs::write(&cache, &b);
+                            crate::cache::prune_thumbnails_if_needed(&dir, 200 * 1024 * 1024);
+                            bytes = Some(b.to_vec());
+                        }
                     }
                 }
             }
+            Err(e) if e.contains("not allowed") || e.contains("invalid") || e.contains("scheme") || e.contains("missing") => {
+                return Response::builder().status(400).body(Body::empty()).unwrap();
+            }
+            Err(_) => {}
         }
     }
     match bytes {
@@ -688,16 +723,36 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             let _ = ctx.app.opener().open_path(ctx.data_dir.to_string_lossy(), None::<&str>);
             Value::Null
         }
-        "getDiagnostics" => json!({ "version": "0.1.0", "platform": "win32", "dataDir": ctx.data_dir.to_string_lossy(), "port": ctx.port }),
+        "getDiagnostics" => json!(format!(
+            "Jeem v{}\nPlatform: win32\nPort: {}\nDataDir: {}",
+            ctx.app.package_info().version,
+            ctx.port,
+            ctx.data_dir.to_string_lossy()
+        )),
+        "logError" => {
+            let entry = arg(0);
+            let msg = if let Some(s) = entry.as_str() {
+                s.to_string()
+            } else {
+                entry.to_string()
+            };
+            if !msg.is_empty() && msg != "null" {
+                log_line(ctx, &format!("renderer: {}", msg.chars().take(1200).collect::<String>()));
+            }
+            Value::Null
+        }
         "getGpuCompositing" => json!("enabled"),
         // The renderer's origin changes with the local port. Keep identity outside synced preferences.
         "socialIdentity" => crate::identity::read(ctx),
         "saveSocialIdentity" => json!(crate::identity::save(ctx, arg(0))),
-        "storageInitSync" => std::fs::read_to_string(ctx.data_dir.join("storage.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
-            .unwrap_or(Value::Null),
+        "storageInitSync" => {
+            let _lock = ctx.storage_lock.lock().unwrap();
+            std::fs::read_to_string(ctx.data_dir.join("storage.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+                .unwrap_or(Value::Null)
+        }
         "storageSaveBatch" | "storageSaveSync" => {
             let data = arg(0);
             if !data.is_object() {
@@ -705,6 +760,7 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
                 json!({ "ok": false, "error": "not an object" })
             } else {
                 let text = data.to_string();
+                let _lock = ctx.storage_lock.lock().unwrap();
                 let file = ctx.data_dir.join("storage.json");
                 let tmp = ctx.data_dir.join("storage.json.tmp");
                 let mut result = json!({ "ok": true, "bytes": text.len() });
@@ -734,10 +790,22 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         "minimizeWindow" => {
             if let Some(w) = &win {
                 let _ = w.minimize();
+                shell::on_window_visibility_changed(ctx, false);
             }
             Value::Null
         }
+        "trimWebviewMemory" => {
+            shell::trim_webview_memory(ctx);
+            Value::Null
+        }
+        "setPlaybackActive" => {
+            shell::set_playback_active(ctx, arg(0).as_bool().unwrap_or(false));
+            Value::Null
+        }
         "maximizeWindow" => {
+            if ctx.mini.lock().unwrap().is_some() {
+                shell::toggle_mini(ctx);
+            }
             if let Some(w) = &win {
                 if w.is_maximized().unwrap_or(false) { let _ = w.unmaximize(); } else { let _ = w.maximize(); }
             }
@@ -787,9 +855,9 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         "pickDownloadDir" | "pickDataDir" => {
             local::pick_dir(ctx).await.map_or(Value::Null, |d| json!(d.to_string_lossy()))
         }
-        "getCacheSize" => json!({ "audio": crate::cache::size(ctx), "web": 0 }),
+        "getCacheSize" => json!({ "audio": 0, "web": crate::cache::temp_web_size(ctx) }),
         "clearCache" => {
-            crate::cache::clear(ctx);
+            crate::cache::clear_temp_web(ctx);
             json!(true)
         }
         "savePlaylistsJson" => {
@@ -871,6 +939,17 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         "discordRpcReconnect" => {
             discord::reconnect(ctx);
             Value::Null
+        }
+        "setAppProxy" => {
+            let a0 = arg(0);
+            let proxy_url = a0.as_str().unwrap_or("").trim();
+            crate::net::configure_proxy(ctx, !proxy_url.is_empty(), proxy_url)
+        }
+        "installLauncher" => {
+            let ctx2 = ctx.clone();
+            tauri::async_runtime::spawn_blocking(move || shell::install_launcher(&ctx2))
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
         }
         _ => Value::Null,
     };

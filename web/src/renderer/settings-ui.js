@@ -70,7 +70,7 @@
       'jeem_adv_hide_titlebar', 'jeem_no_hand_cursor', 'jeem_adv_clip_fx',
     ],
     playback: [
-      'jeem_audio_quality', 'jeem_crossfade', 'jeem_persist_sound_settings', 'jeem_smooth_presets',
+      'jeem_audio_quality', 'jeem_crossfade_enabled', 'jeem_crossfade', 'jeem_persist_sound_settings', 'jeem_smooth_presets',
       'jeem_wavy_progress', 'jeem_progress_knob', 'jeem_progress_bg', 'jeem_adv_autohide_timestamps',
       'jeem_adv_connected_audio', 'jeem_adv_track_credits', 'jeem_sp_table_cols',
       'jeem_show_explicit', 'jeem_show_source_logo', 'jeem_adv_online_lyrics',
@@ -405,9 +405,13 @@
       { id: 'lyrics', label: 'Lyrics & Karaoke' },
     ]);
 
+    const crossfadeMaster = byCtrl('btn-crossfade-enabled');
+    const crossfadeDeps = [byCtrl('slider-crossfade')].filter(Boolean);
+
     const audioGrp = makeGroup(null, [
       byId('setting-song-quality'),
-      byCtrl('slider-crossfade'),
+      crossfadeMaster,
+      ...crossfadeDeps,
       byCtrl('btn-persist-sound-settings'),
       byCtrl('btn-smooth-presets'),
       byCtrl('btn-wavy-progress'),
@@ -521,6 +525,7 @@
     bindDisclosure(meshMaster, meshDeps);
     bindDisclosure(barVizMaster, barVizDeps);
     bindDisclosure(tvkVizMaster, tvkVizDeps);
+    bindDisclosure(crossfadeMaster, crossfadeDeps);
     bindDisclosure(trMaster, trDeps);
 
     // Unified showCategory handler (with legacy alias resolution).

@@ -362,7 +362,7 @@ fn clean_query(q: &str) -> String {
         out.push(c);
         i += 1;
     }
-    let lower = out.to_lowercase();
+    let lower = out.to_ascii_lowercase();
     if let Some(p) = lower.find(" - remaster") {
         out.truncate(p);
     }

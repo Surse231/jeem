@@ -151,7 +151,7 @@
 
   const EXCLUDE = [
     '#ui-lang-dropdown', '#tr-lang-dropdown', '#langMenu', 'script', 'style', 'textarea', '[contenteditable="true"]',
-    '[data-i18n-fixed]', '[translate="no"]', '[class*="material-symbols"]', '[class*="material-icons"]', '.track-row', '.sp-card', '.sb-lib-row', '.np-queue-row', '#lyrics-container',
+    '[data-i18n-fixed]', '[translate="no"]', '[class*="material-symbols"]', '[class*="material-icons"]', '.ms-injected-icon', '.track-row', '.sp-card', '.sb-lib-row', '.np-queue-row', '#lyrics-container',
     '#playbar-title', '#playbar-artist', '#right-panel-title', '#right-panel-artist', '.right-panel-meta',
     '#playlist-detail-title', '#playlist-detail-desc', '#album-detail-title', '#album-detail-artist',
     '#artist-profile-name', '#artist-profile-bio', '.tv-karaoke-meta',
@@ -258,13 +258,24 @@
   }
 
   let current = null;
+  let dictRef = null;
   let dictSize = 0;
   let titleEn = null;
-  function sync() {
+  function sync(force = false) {
+    if (!force && (document.hidden || window.__jeemWindowVisible === false)) return;
     const l = lang();
-    const size = Object.keys(dict()).length;
-    if (l === current && size === dictSize) return;
-    if (l === current && l !== 'ru') return;
+    const d = dict();
+    if (!force && l === current && d === dictRef) return;
+    const size = Object.keys(d).length;
+    if (l === current && size === dictSize) {
+      dictRef = d;
+      return;
+    }
+    if (l === current && l !== 'ru') {
+      dictRef = d;
+      return;
+    }
+    dictRef = d;
     dictSize = size;
     observer.disconnect();
     try {
@@ -285,12 +296,14 @@
       observe();
     }
   }
-  window.__jeemI18n = { sync, walk, translate };
+  window.__jeemI18n = { sync: () => sync(true), walk, translate };
 
   function start() {
-    sync();
+    sync(true);
     observe();
-    setInterval(sync, 400);
+    window.addEventListener('jeem:langchange', () => sync(true));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(false); });
+    setInterval(() => sync(false), 1500);
   }
   if (document.body) start();
   else document.addEventListener('DOMContentLoaded', start);

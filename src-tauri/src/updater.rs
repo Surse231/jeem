@@ -16,9 +16,13 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State { update: None, bytes: None, downloading: false });
 
-fn emit_obj(ctx: &Ctx, name: &str, data: Value) {
+fn emit_obj(ctx: &Arc<Ctx>, name: &str, data: Value) {
+    if ctx.webview_suspended.load(std::sync::atomic::Ordering::Acquire) {
+        shell::resume_webview(ctx);
+    }
     if let Some(w) = tauri::Manager::get_webview_window(&ctx.app, "main") {
-        let _ = w.eval(format!("window.__jeemEmit&&window.__jeemEmit('{name}',{data})"));
+        let name_js = serde_json::to_string(name).unwrap_or_else(|_| "\"\"".into());
+        let _ = w.eval(format!("window.__jeemEmit&&window.__jeemEmit({name_js},{data})"));
     }
 }
 
@@ -74,7 +78,7 @@ pub async fn check(ctx: &Arc<Ctx>, manual: bool) -> Value {
     }
 }
 
-fn fail(ctx: &Ctx, manual: bool, msg: String) -> Value {
+fn fail(ctx: &Arc<Ctx>, manual: bool, msg: String) -> Value {
     eprintln!("[jeem] update check failed: {msg}");
     if manual {
         emit_obj(ctx, "onUpdateError", json!({ "message": msg }));

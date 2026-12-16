@@ -178,7 +178,7 @@ pub async fn ytdlp_search(ctx: &Arc<Ctx>, prefix: &str, query: &str, n: usize, p
     let target = format!("{prefix}{n}:{query}");
     let platform = platform.to_string();
     tauri::async_runtime::spawn_blocking(move || -> Vec<Value> {
-        let mut cmd = tools::command(tools::tool_path(&ctx, "yt-dlp"));
+        let mut cmd = tools::ytdlp_command(&ctx);
         cmd.args(["--flat-playlist", "-J", "--no-warnings", "--"]).arg(&target);
         let Ok(out) = tools::run_cmd(cmd) else { return Vec::new() };
         let Ok(json) = serde_json::from_str::<Value>(&out) else { return Vec::new() };
@@ -249,7 +249,7 @@ pub async fn search(ctx: &Arc<Ctx>, query: &str, platform: &str, limit: usize, o
                 );
                 let merged = merge_pools(&[a, b, c]);
                 if !merged.is_empty() {
-                    ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), merged.clone()));
+                    insert_search_cache(ctx, key, merged.clone());
                 }
                 merged
             }
@@ -311,9 +311,54 @@ async fn search_pool(ctx: &Arc<Ctx>, platform: &str, q: &str) -> Vec<Value> {
         pool.retain(|t| !is_not_music(t, max_secs));
     }
     if !pool.is_empty() {
-        ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), pool.clone()));
+        insert_search_cache(ctx, key, pool.clone());
     }
     pool
+}
+
+fn insert_search_cache(ctx: &Ctx, key: String, val: Vec<Value>) {
+    let mut cache = ctx.search_cache.lock().unwrap();
+    if cache.len() >= 256 {
+        cache.retain(|_, (t, _)| t.elapsed() < SEARCH_TTL);
+        if cache.len() >= 256 {
+            if let Some(oldest) = cache.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) {
+                cache.remove(&oldest);
+            }
+        }
+    }
+    cache.insert(key, (Instant::now(), val));
+}
+
+fn insert_stream_cache(ctx: &Ctx, key: String, val: String) {
+    let mut cache = ctx.stream_cache.lock().unwrap();
+    if cache.len() >= 1024 {
+        cache.retain(|_, (t, _)| t.elapsed() < STREAM_TTL);
+        if cache.len() >= 1024 {
+            if let Some(oldest) = cache.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) {
+                cache.remove(&oldest);
+            }
+        }
+    }
+    cache.insert(key, (Instant::now(), val));
+}
+
+fn strip_case_insensitive_prefix<'a>(s: &'a str, prefix_lower: &str) -> Option<&'a str> {
+    if prefix_lower.is_empty() {
+        return Some(s);
+    }
+    let mut p_chars = prefix_lower.chars();
+    for (idx, ch) in s.char_indices() {
+        for lc in ch.to_lowercase() {
+            match p_chars.next() {
+                Some(pc) if pc == lc => {}
+                _ => return None,
+            }
+        }
+        if p_chars.clone().next().is_none() {
+            return Some(&s[idx + ch.len_utf8()..]);
+        }
+    }
+    None
 }
 
 // ---- Podcasts (YouTube playlists are shows, their videos are episodes) ----
@@ -337,7 +382,7 @@ fn author_of(e: &Value) -> String {
 async fn yt_flat_json(ctx: &Arc<Ctx>, args: Vec<String>, target: String) -> Option<Value> {
     let ctx = ctx.clone();
     tauri::async_runtime::spawn_blocking(move || -> Option<Value> {
-        let mut cmd = tools::command(tools::tool_path(&ctx, "yt-dlp"));
+        let mut cmd = tools::ytdlp_command(&ctx);
         cmd.args(["--flat-playlist", "-J", "--no-warnings"]).args(args).arg("--").arg(&target);
         let out = tools::run_cmd(cmd).ok()?;
         serde_json::from_str::<Value>(&out).ok()
@@ -527,8 +572,8 @@ fn clean_chart_title(title: &str, artist: &str) -> String {
     out.push_str(&chunk);
     let mut out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let prefix = format!("{} - ", artist.to_lowercase());
-    if out.to_lowercase().starts_with(&prefix) {
-        out = out[prefix.len()..].trim().to_string();
+    if let Some(rest) = strip_case_insensitive_prefix(&out, &prefix) {
+        out = rest.trim().to_string();
     }
     if out.is_empty() { title.to_string() } else { out }
 }
@@ -554,15 +599,27 @@ fn is_broadcast_upload(title: &str, artist: &str) -> bool {
     }) || title.contains('#') || t.contains(" | ") || t.contains("full episode") || t.contains("reaction")
 }
 
+const CHART_TTL: Duration = Duration::from_secs(3600);
+
+fn is_catalog_id(id: &str) -> bool {
+    id.starts_with("dz-") || id.starts_with("am-") || id.starts_with("ym-")
+}
+
 /// The official YouTube Music chart of a country (ISO code, e.g. "RU"); unsupported countries get the global chart.
 pub async fn yt_chart(ctx: &Ctx, country: &str) -> (String, Vec<Value>) {
+    yt_chart_fresh(ctx, country, false).await
+}
+
+pub async fn yt_chart_fresh(ctx: &Ctx, country: &str, force: bool) -> (String, Vec<Value>) {
     let code: String = country.trim().to_uppercase().chars().filter(|c| c.is_ascii_alphabetic()).take(2).collect();
     let code = if code.len() == 2 { code } else { "ZZ".to_string() };
     let key = format!("chart:{code}");
-    if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key) {
-        if t.elapsed() < Duration::from_secs(6 * 3600) {
-            let name = v.first().map(|f| text(f.get("chartName")).to_string()).unwrap_or_default();
-            return (name, v.clone());
+    if !force {
+        if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key) {
+            if t.elapsed() < CHART_TTL {
+                let name = v.first().map(|f| text(f.get("chartName")).to_string()).unwrap_or_default();
+                return (name, v.clone());
+            }
         }
     }
     let browse = |body: Value| async move {
@@ -589,22 +646,30 @@ pub async fn yt_chart(ctx: &Ctx, country: &str) -> (String, Vec<Value>) {
     let chart_name = buttons.first().map(|b| text(b.pointer("/title/runs/0/text")).to_string()).unwrap_or_default();
     let mut cards = Vec::new();
     find_all(&root, "musicTwoRowItemRenderer", &mut cards);
-    let mut best: Option<String> = None;
+    let mut best: Option<(u8, String)> = None;
     for c in &cards {
         let title = text(c.pointer("/title/runs/0/text"));
+        let low = title.to_lowercase();
         let id = text(c.pointer("/title/runs/0/navigationEndpoint/browseEndpoint/browseId"));
-        if id.is_empty() {
+        if id.is_empty() || low.contains("live performance") {
             continue;
         }
-        if title.contains("Top 100") {
-            best = Some(id.to_string());
-            break;
-        }
-        if best.is_none() && !title.contains("Trending") {
-            best = Some(id.to_string());
+        let rank = if low.contains("top 100 songs") || low.contains("top songs") {
+            4
+        } else if low.contains("daily top music videos") {
+            3
+        } else if low.contains("top 100 music videos") {
+            2
+        } else if !low.contains("trending") {
+            1
+        } else {
+            0
+        };
+        if best.as_ref().is_none_or(|(r, _)| rank > *r) {
+            best = Some((rank, id.to_string()));
         }
     }
-    let Some(pl) = best else { return (chart_name, Vec::new()) };
+    let Some((_, pl)) = best else { return (chart_name, Vec::new()) };
     let Some(list) = browse(json!({ "context": ctx_json, "browseId": pl })).await else { return (chart_name, Vec::new()) };
     let mut rows = Vec::new();
     find_all(&list, "musicResponsiveListItemRenderer", &mut rows);
@@ -643,6 +708,214 @@ pub async fn yt_chart(ctx: &Ctx, country: &str) -> (String, Vec<Value>) {
         ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), out.clone()));
     }
     (chart_name, out)
+}
+
+/// Daily Yandex Music streaming chart (automatically localized for CIS regions; includes exact durations and covers).
+pub async fn yandex_chart(ctx: &Ctx, force: bool) -> (String, Vec<Value>) {
+    let key = "chart:yandex".to_string();
+    if !force {
+        if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key) {
+            if t.elapsed() < CHART_TTL {
+                let name = v.first().map(|f| text(f.get("chartName")).to_string()).unwrap_or_default();
+                return (name, v.clone());
+            }
+        }
+    }
+    let Ok(resp) = ctx
+        .client
+        .get("https://api.music.yandex.net/landing3/chart")
+        .header("User-Agent", UA)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    else {
+        return (String::new(), Vec::new());
+    };
+    let Ok(root) = resp.json::<Value>().await else {
+        return (String::new(), Vec::new());
+    };
+    let chart = root.pointer("/result/chart");
+    let chart_name = {
+        let raw = text(chart.and_then(|c| c.get("title"))).trim();
+        if raw.is_empty() { "Yandex Music Chart".to_string() } else { raw.to_string() }
+    };
+    let items = chart
+        .and_then(|c| c.get("tracks"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for entry in items {
+        let Some(t) = entry.get("track") else { continue };
+        let id = t.get("id").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| n.to_string()))).unwrap_or_default();
+        let base_title = text(t.get("title")).trim();
+        if id.is_empty() || base_title.is_empty() {
+            continue;
+        }
+        let version = text(t.get("version")).trim();
+        let title = if !version.is_empty() && !base_title.to_lowercase().contains(&version.to_lowercase()) {
+            format!("{base_title} ({version})")
+        } else {
+            base_title.to_string()
+        };
+        let artist = t
+            .get("artists")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().map(|a| text(a.get("name")).trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))
+            .unwrap_or_default();
+        if artist.is_empty() {
+            continue;
+        }
+        let raw_cover = text(t.get("coverUri")).trim();
+        let cover = if raw_cover.is_empty() {
+            String::new()
+        } else if raw_cover.starts_with("http") {
+            raw_cover.replace("%%", "600x600")
+        } else {
+            format!("https://{}", raw_cover.replace("%%", "600x600"))
+        };
+        let dur_ms = t.get("durationMs").and_then(Value::as_u64).unwrap_or(0);
+        let duration = (dur_ms as f64 / 1000.0).round() as u64;
+        let album = text(t.pointer("/albums/0/title")).trim();
+        let explicit = text(t.get("contentWarning")).eq_ignore_ascii_case("explicit");
+        out.push(json!({
+            "id": format!("ym-{id}"),
+            "title": title,
+            "artist": artist,
+            "album": album,
+            "duration": duration,
+            "thumbnail": cover,
+            "cover": cover,
+            "url": "",
+            "platform": "ytmusic",
+            "isExplicit": explicit,
+            "chartPosition": out.len() + 1,
+            "chartName": chart_name,
+            "chartSource": "yandex"
+        }));
+        if out.len() >= 50 {
+            break;
+        }
+    }
+    if !out.is_empty() {
+        ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), out.clone()));
+    }
+    (chart_name, out)
+}
+
+/// Official Apple Music Top Songs RSS chart for a country (updated daily).
+pub async fn apple_chart(ctx: &Ctx, country: &str, force: bool) -> (String, Vec<Value>) {
+    let cc: String = country.trim().to_lowercase().chars().filter(|c| c.is_ascii_alphabetic()).take(2).collect();
+    if cc.len() != 2 || cc == "zz" {
+        return (String::new(), Vec::new());
+    }
+    let key = format!("chart:apple:{cc}");
+    if !force {
+        if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key) {
+            if t.elapsed() < CHART_TTL {
+                let name = v.first().map(|f| text(f.get("chartName")).to_string()).unwrap_or_default();
+                return (name, v.clone());
+            }
+        }
+    }
+    let url = format!("https://rss.marketingtools.apple.com/api/v2/{cc}/music/most-played/50/songs.json");
+    let Ok(resp) = ctx.client.get(&url).header("User-Agent", UA).timeout(Duration::from_secs(8)).send().await else {
+        return (String::new(), Vec::new());
+    };
+    if !resp.status().is_success() {
+        return (String::new(), Vec::new());
+    }
+    let Ok(root) = resp.json::<Value>().await else {
+        return (String::new(), Vec::new());
+    };
+    let feed = root.get("feed");
+    let feed_title = text(feed.and_then(|f| f.get("title"))).trim();
+    let chart_name = if feed_title.is_empty() {
+        format!("Apple Music Top Songs ({})", cc.to_uppercase())
+    } else {
+        format!("Apple Music · {feed_title} ({})", cc.to_uppercase())
+    };
+    let results = feed
+        .and_then(|f| f.get("results"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for item in results {
+        let id = text(item.get("id")).trim();
+        let title = text(item.get("name")).trim();
+        let artist = text(item.get("artistName")).trim();
+        if id.is_empty() || title.is_empty() || artist.is_empty() {
+            continue;
+        }
+        let cover = text(item.get("artworkUrl100")).replace("100x100", "600x600");
+        let explicit = text(item.get("contentAdvisoryRating")).to_lowercase().starts_with("explic");
+        out.push(json!({
+            "id": format!("am-{id}"),
+            "title": title,
+            "artist": artist,
+            "album": "",
+            "duration": 0,
+            "thumbnail": cover,
+            "cover": cover,
+            "url": "",
+            "platform": "ytmusic",
+            "isExplicit": explicit,
+            "chartPosition": out.len() + 1,
+            "chartName": chart_name,
+            "chartSource": "apple"
+        }));
+        if out.len() >= 50 {
+            break;
+        }
+    }
+    if !out.is_empty() {
+        ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), out.clone()));
+    }
+    (chart_name, out)
+}
+
+/// Up-to-date streaming chart for the home page:
+/// - CIS regions (RU, BY, KZ, ...): Yandex Music Chart -> Apple Music Top Songs -> YouTube Music -> Deezer
+/// - Other countries (US, GB, DE, ...): Apple Music Top Songs -> YouTube Music -> Deezer
+/// - Global (ZZ / empty): Deezer Global Chart -> Apple Music US -> YouTube Music Global
+pub async fn live_chart(ctx: &Ctx, region: &str, force: bool) -> (String, String, Vec<Value>) {
+    let code: String = region.trim().to_uppercase().chars().filter(|c| c.is_ascii_alphabetic()).take(2).collect();
+    let is_cis = matches!(code.as_str(), "RU" | "BY" | "KZ" | "UZ" | "KG" | "TJ" | "AM" | "AZ" | "MD" | "GE");
+
+    if is_cis {
+        let (name, tracks) = yandex_chart(ctx, force).await;
+        if !tracks.is_empty() {
+            return (name, "yandex".to_string(), tracks);
+        }
+        let (name, tracks) = apple_chart(ctx, &code, force).await;
+        if !tracks.is_empty() {
+            return (name, "apple".to_string(), tracks);
+        }
+        if code != "RU" {
+            let (name, tracks) = apple_chart(ctx, "RU", force).await;
+            if !tracks.is_empty() {
+                return (name, "apple".to_string(), tracks);
+            }
+        }
+    } else if code.len() == 2 && code != "ZZ" {
+        let (name, tracks) = apple_chart(ctx, &code, force).await;
+        if !tracks.is_empty() {
+            return (name, "apple".to_string(), tracks);
+        }
+    } else {
+        let tracks = deezer_chart(ctx, 40).await;
+        if !tracks.is_empty() {
+            return ("Deezer Global Chart".to_string(), "deezer".to_string(), tracks);
+        }
+    }
+
+    let (name, tracks) = yt_chart_fresh(ctx, &code, force).await;
+    if !tracks.is_empty() {
+        return (name, "ytmusic".to_string(), tracks);
+    }
+    let tracks = deezer_chart(ctx, 40).await;
+    ("Deezer Global Chart".to_string(), "deezer".to_string(), tracks)
 }
 
 /// The id of the YouTube video that plays "artist - title" (cached for a day).
@@ -996,7 +1269,7 @@ pub async fn confirm_tracks(ctx: &Ctx, tracks: Vec<Value>) -> Vec<Value> {
     async fn one(ctx: &Ctx, t: Option<&Value>) -> Option<Value> {
         let t = t?;
         let id = text(t.get("id"));
-        if !id.starts_with("dz-") {
+        if !is_catalog_id(id) {
             return Some(t.clone());
         }
         let (artist, title) = (text(t.get("artist")), text(t.get("title")));
@@ -1032,7 +1305,7 @@ pub async fn confirm_tracks(ctx: &Ctx, tracks: Vec<Value>) -> Vec<Value> {
 }
 
 pub async fn page_url_for_hint(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str, hint: Option<&TrackHint<'_>>) -> Result<String, String> {
-    if !url.is_empty() && !id.starts_with("dz-") {
+    if !url.is_empty() && !is_catalog_id(id) {
         return Ok(url.to_string());
     }
     let q = query.trim();
@@ -1051,7 +1324,7 @@ pub async fn page_url_for_hint(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str,
         None => best_match(&found, None).ok_or("could not find the track on YouTube")?,
     };
     let page = text(first.get("url")).to_string();
-    ctx.stream_cache.lock().unwrap().insert(key, (Instant::now(), page.clone()));
+    insert_stream_cache(ctx, key, page.clone());
     Ok(page)
 }
 
@@ -1063,8 +1336,9 @@ fn cached_stream(ctx: &Ctx, page_url: &str) -> Option<String> {
 // Resolves several YouTube pages with ONE yt-dlp start (starting the tool costs more than a page).
 async fn resolve_batch(ctx: &Arc<Ctx>, pages: Vec<String>) {
     let mut safe_pages = Vec::new();
+    let has_proxy = ctx.client.active_proxy().is_some();
     for p in pages {
-        if crate::net::validate_public_http_url(&p).await.is_ok() {
+        if crate::net::validate_public_http_url_with_proxy(&p, has_proxy).await.is_ok() {
             safe_pages.push(p);
         }
     }
@@ -1075,33 +1349,58 @@ async fn resolve_batch(ctx: &Arc<Ctx>, pages: Vec<String>) {
     if todo.is_empty() {
         return;
     }
-    let (ctx2, urls) = (ctx.clone(), todo.clone());
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        use std::io::{BufRead, BufReader};
-        use std::process::Stdio;
-
-        let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
-        cmd.env("PYTHONUNBUFFERED", "1");
-        cmd.args(["-q", "--no-warnings", "--no-playlist", "--ignore-errors", "-f", "bestaudio[ext=m4a]/bestaudio", "--print", "%(id)s|%(url)s", "--"]);
-        cmd.args(&urls);
-        // Make each result playable while the rest of the batch is still resolving.
-        let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
-        let stdout = child.stdout.take().expect("piped stdout");
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            let Some((id, direct)) = line.trim().split_once('|') else { continue };
-            if !direct.starts_with("http") {
-                continue;
-            }
-            if let Some(page) = urls.iter().find(|p| crate::cache::key_for(p) == id) {
-                ctx2.stream_cache.lock().unwrap().insert(page.clone(), (Instant::now(), direct.to_string()));
+    struct ResolvingGuard {
+        ctx: Arc<Ctx>,
+        urls: Vec<String>,
+    }
+    impl Drop for ResolvingGuard {
+        fn drop(&mut self) {
+            let mut busy = self.ctx.resolving.lock().unwrap();
+            for p in &self.urls {
+                busy.remove(p);
             }
         }
-        let _ = child.wait();
-    }).await;
-    let mut busy = ctx.resolving.lock().unwrap();
-    for p in &todo {
-        busy.remove(p);
     }
+    let _guard = ResolvingGuard { ctx: ctx.clone(), urls: todo.clone() };
+    let (ctx2, urls) = (ctx.clone(), todo);
+    let _ = tokio::time::timeout(
+        Duration::from_secs(45),
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::io::{BufRead, BufReader};
+            use std::process::Stdio;
+
+            let mut cmd = tools::ytdlp_command(&ctx2);
+            cmd.env("PYTHONUNBUFFERED", "1");
+            cmd.args([
+                "-q",
+                "--no-warnings",
+                "--no-playlist",
+                "--ignore-errors",
+                "--socket-timeout",
+                "15",
+                "-f",
+                "bestaudio[ext=m4a]/bestaudio",
+                "--print",
+                "%(id)s|%(url)s",
+                "--",
+            ]);
+            cmd.args(&urls);
+            // Make each result playable while the rest of the batch is still resolving.
+            let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+            let stdout = child.stdout.take().expect("piped stdout");
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let Some((id, direct)) = line.trim().split_once('|') else { continue };
+                if !direct.starts_with("http") {
+                    continue;
+                }
+                if let Some(page) = urls.iter().find(|p| crate::cache::key_for(p) == id) {
+                    insert_stream_cache(&ctx2, page.clone(), direct.to_string());
+                }
+            }
+            let _ = child.wait();
+        }),
+    )
+    .await;
 }
 
 // Gets streams ready before the listener presses play (search results, the next tracks, a hovered row).
@@ -1132,7 +1431,7 @@ pub async fn prefetch(ctx: Arc<Ctx>, tracks: Vec<Value>) {
 }
 
 pub async fn resolve_direct(ctx: &Arc<Ctx>, page_url: &str) -> Result<String, String> {
-    let validated = crate::net::validate_public_http_url(page_url).await?.to_string();
+    let validated = crate::net::validate_public_http_url_with_proxy(page_url, ctx.client.active_proxy().is_some()).await?.to_string();
     let page_url = validated.as_str();
     if let Some(u) = cached_stream(ctx, page_url) {
         return Ok(u);
@@ -1153,9 +1452,9 @@ pub async fn resolve_direct(ctx: &Arc<Ctx>, page_url: &str) -> Result<String, St
     let ctx2 = ctx.clone();
     let url = page_url.to_string();
     let direct = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
-        let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
-        cmd.args(["-q", "--no-warnings", "--no-playlist", "-f", "bestaudio[ext=m4a]/bestaudio", "-g", "--"]).arg(&url);
-        let out = tools::run_cmd(cmd)?;
+        let mut cmd = tools::ytdlp_command(&ctx2);
+        cmd.args(["-q", "--no-warnings", "--no-playlist", "--socket-timeout", "15", "-f", "bestaudio[ext=m4a]/bestaudio", "-g", "--"]).arg(&url);
+        let out = tools::run_cmd_timeout(cmd, Duration::from_secs(30))?;
         out.lines()
             .map(str::trim)
             .find(|l| l.starts_with("http"))
@@ -1164,7 +1463,7 @@ pub async fn resolve_direct(ctx: &Arc<Ctx>, page_url: &str) -> Result<String, St
     })
     .await
     .map_err(|e| e.to_string())??;
-    ctx.stream_cache.lock().unwrap().insert(page_url.to_string(), (Instant::now(), direct.clone()));
+    insert_stream_cache(ctx, page_url.to_string(), direct.clone());
     Ok(direct)
 }
 
@@ -1175,13 +1474,14 @@ pub async fn stream_info(ctx: &Arc<Ctx>, q: &std::collections::HashMap<String, S
     if !for_share && get("forceYtDlp") != "1" {
         let id = get("id");
         let cached = if id.is_empty() { None } else { crate::cache::find(ctx, &id) }
-            .or_else(|| if url.is_empty() { None } else { crate::cache::find(ctx, &crate::cache::key_for(&url)) });
+            .or_else(|| if url.is_empty() { None } else { crate::cache::find(ctx, &crate::cache::key_for(&url)) })
+            .or_else(|| crate::cache::find_by_meta(ctx, &get("artist"), &get("title")));
         if let Some((key, _)) = cached {
             let local = format!("http://127.0.0.1:{}/api/local-track?id={}", ctx.port, urlencode(&key));
             return Ok(json!({ "success": true, "isLocal": true, "streamUrl": local, "rawStreamUrl": local, "proxyUrl": local, "isHls": false }));
         }
     }
-    if url.is_empty() || get("id").starts_with("dz-") {
+    if url.is_empty() || is_catalog_id(&get("id")) {
         let query = if !get("q").is_empty() { get("q") } else { format!("{} {}", get("artist"), get("title")) };
         let (h_artist, h_title) = (get("artist"), get("title"));
         let hint = TrackHint { artist: &h_artist, title: &h_title, duration: get("duration").parse::<f64>().unwrap_or(0.0) };
@@ -1828,7 +2128,7 @@ pub async fn top_moment(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str) -> Val
     }
     let ctx2 = ctx.clone();
     let info = tauri::async_runtime::spawn_blocking(move || -> Option<Value> {
-        let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
+        let mut cmd = tools::ytdlp_command(&ctx2);
         cmd.args(["-J", "--no-warnings", "--no-playlist", "--skip-download", "--"]).arg(&page);
         serde_json::from_str::<Value>(&tools::run_cmd(cmd).ok()?).ok()
     })

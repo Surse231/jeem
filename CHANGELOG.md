@@ -1,3 +1,21 @@
+# Jeem 0.6.7
+
+## Community redesign & friend profiles
+
+- Redesigned the Community screen with cleaner typography, concentric card surfaces, segmented navigation, ranked badges, and full support for dark/light themes and all Jeem UI styles (`flow`, `glass`, `minimal`, `studio`).
+- Fixed visual bugs including primary button hover contrast, leaderboard self-row alignment, header refresh icon rendering, and error screen layout.
+- Added full friend profiles: click any friend or leaderboard user to view their profile banner, listening stats, streak, "Now playing" indicator, favorite track, top 5 artists (opens artist page), top 5 tracks, and recent plays (click to play directly in Jeem).
+- Added opt-in "Show musical showcase to friends" privacy toggle, client-side caching, throttled showcase sync, and database indexes built for 1000+ users.
+- Temporarily removed Community chat and background message polling.
+
+## Performance, proxy & reliability
+
+- Added WebView2 low-memory mode and background suspension on Windows when minimized or hidden.
+- Added HTTP/HTTPS/SOCKS5 proxy management with SSRF-safe redirect handling and safer tool/yt-dlp invocation.
+- Improved welcome flow, crossfade defaults, YouTube Music handling, and local library behavior.
+
+---
+
 # Jeem 0.6.6
 
 ## Custom keyboard shortcuts

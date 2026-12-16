@@ -34,7 +34,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
 </style>
 </head>
 <body class="no-nav-transition">
-  <script>try { if (localStorage.getItem('jeem_sidebar_width') !== '84') document.body.classList.add('sidebar-expanded'); const homeNextToSearch = localStorage.getItem('jeem_home_next_to_search') !== '0'; document.body.classList.toggle('home-next-to-search', homeNextToSearch); } catch(_){}</script>
+  <script>try { const homeNextToSearch = localStorage.getItem('jeem_home_next_to_search') !== '0'; document.body.classList.toggle('home-next-to-search', homeNextToSearch); } catch(_){}</script>
   <div id="boot-skeleton"><div class="bs-top"><div class="bs-search-row"><div class="bs-home-circle"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg></div><div class="bs-search-pill"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg><span>Search tracks, artists, or albums...</span></div></div></div><div class="bs-grid"><div class="bs-box"></div><div class="bs-box"></div><div class="bs-box"></div></div><div class="bs-bottom"></div><div class="bs-center-loader"><i></i><i></i><i></i></div></div>
   <div id="fx-root"></div>
 
@@ -138,7 +138,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
 
   <div class="app-layout">
     <aside class="sidebar" id="sidebar">
-      <div class="sidebar-resize-edge" id="sidebar-resize-edge" title="Drag to resize sidebar"></div>
+      <div class="sidebar-resize-edge" id="sidebar-resize-edge" title="Drag to resize sidebar" style="display:none"></div>
       <nav class="sidebar-nav">
         <div class="sidebar-drag-strip" aria-hidden="true"></div>
         <button class="sidebar-toggle-btn" id="btn-sidebar-toggle" title="Home" aria-label="Home">
@@ -287,9 +287,9 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         </div>
 
         <div class="sidebar-bottom-spacer"></div>
-        <button class="nav-item" id="nav-social" type="button" title="Сообщество" aria-label="Сообщество">
+        <button class="nav-item" id="nav-social" type="button" title="Community" aria-label="Community">
           <div class="nav-indicator"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-7 14-7 14 0M16 5a3 3 0 0 1 0 6m1 4q5 1 5 5"/></svg></div>
-          <span class="nav-item-label" data-i18n-fixed>Сообщество</span>
+          <span class="nav-item-label" data-i18n>Community</span>
         </button>
 
         <button class="nav-item" data-view="settings" id="nav-settings" title="Settings">
@@ -522,9 +522,20 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         <div class="playlists-page-list" id="playlists-page-list"></div>
       </section>
 
-      <section class="content-view" id="view-social" data-i18n-fixed>
-        <header><h1>Сообщество</h1><button type="button" data-action="refresh" title="Обновить">↻</button></header>
-        <nav aria-label="Сообщество"></nav>
+      <section class="content-view" id="view-social">
+        <header class="sc-header">
+          <div class="sc-header-title">
+            <h1 data-i18n>Community</h1>
+            <p class="sc-subtitle" data-i18n>Friends and Jeem listener leaderboard</p>
+          </div>
+          <div class="sc-header-actions">
+            <div class="sc-header-code"></div>
+            <button type="button" class="sc-icon-btn sc-refresh" data-action="refresh" title="Refresh" aria-label="Refresh">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
+          </div>
+        </header>
+        <nav aria-label="Community"></nav>
         <div class="social-notice" role="status"></div>
         <div class="social-content"></div>
       </section>
@@ -589,7 +600,13 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
       <section class="content-view" id="view-queue">
         <div class="view-header">
           <h2>Playback queue</h2>
-          <button class="btn-outline-pill" id="btn-clear-queue">Clear queue</button>
+          <div class="queue-header-actions">
+            <label class="queue-crossfade-toggle" id="queue-crossfade-bar" for="btn-queue-crossfade">
+              <span class="queue-crossfade-label" data-i18n>Smooth transition</span>
+              <button type="button" class="effect-switch-btn" id="btn-queue-crossfade" role="switch" aria-checked="false"><span class="thumb"></span></button>
+            </label>
+            <button class="btn-outline-pill" id="btn-clear-queue">Clear queue</button>
+          </div>
         </div>
         <div class="tracks-list" id="queue-tracks-list">
           <div class="empty-hint">Queue is empty. Play a track to start.</div>
@@ -1788,13 +1805,23 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             </div>
 
 
-            <div class="setting-item">
-              <div class="setting-item-top">
-                <span class="setting-name">Crossfade</span>
-                <span class="setting-value" id="val-crossfade">Off</span>
+            <div class="setting-item" id="setting-crossfade-toggle-row">
+              <div class="setting-item-top" style="align-items: center;">
+                <div style="display: flex; flex-direction: column; gap: 2px;">
+                  <span class="setting-name" data-i18n>Smooth transition</span>
+                  <span style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);" data-i18n>Smoothly blend the end of one track into the start of the next</span>
+                </div>
+                <button type="button" class="effect-switch-btn" id="btn-crossfade-enabled" role="switch" aria-checked="false"><span class="thumb"></span></button>
               </div>
-              <input type="range" class="pill-range" id="slider-crossfade" min="0" max="12" step="1" value="0">
-              <div class="setting-hints"><span>Off</span><span>6s</span><span>12s</span></div>
+            </div>
+
+            <div class="setting-item" id="setting-crossfade-duration-row">
+              <div class="setting-item-top">
+                <span class="setting-name" data-i18n>Transition duration</span>
+                <span class="setting-value" id="val-crossfade">4s</span>
+              </div>
+              <input type="range" class="pill-range" id="slider-crossfade" min="1" max="12" step="1" value="4">
+              <div class="setting-hints"><span>1s</span><span>6s</span><span>12s</span></div>
             </div>
 
 
@@ -2258,7 +2285,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                         </div>
                         <div class="m3-dropdown" id="dropdown-song-quality" style="width: 220px; flex-shrink: 0;">
                           <button class="m3-dropdown-trigger" id="btn-song-quality-trigger" type="button">
-                            <span class="m3-dropdown-label" id="label-song-quality" data-i18n-fixed>Medium</span>
+                            <span class="m3-dropdown-label" id="label-song-quality">Medium</span>
                             <svg class="m3-dropdown-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
                           </button>
                           <div class="m3-dropdown-menu" id="menu-song-quality">
@@ -2970,6 +2997,23 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                 <span style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Keeps loudness similar between tracks (adjusts live, up to 9 dB)</span>
               </div>
               <button class="effect-switch-btn" id="toggle-normalize"><span class="thumb"></span></button>
+            </div>
+          </div>
+
+          <div class="setting-item" id="audio-crossfade-card">
+            <div class="setting-item-top" style="align-items: center;">
+              <div style="display: flex; flex-direction: column; gap: 2px;">
+                <span class="setting-name" data-i18n>Smooth transition</span>
+                <span style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);" data-i18n>Smoothly blend the end of one track into the start of the next</span>
+              </div>
+              <button type="button" class="effect-switch-btn" id="toggle-crossfade-modal" role="switch" aria-checked="false"><span class="thumb"></span></button>
+            </div>
+            <div class="audio-crossfade-duration" id="audio-crossfade-duration-wrap">
+              <div class="setting-item-top" style="margin-top: 10px;">
+                <span class="setting-name" style="font-size: calc(12.5px * var(--font-scale, 1)); opacity: 0.85;" data-i18n>Transition duration</span>
+                <span class="setting-value" id="val-crossfade-modal">4s</span>
+              </div>
+              <input type="range" class="pill-range" id="slider-crossfade-modal" min="1" max="12" step="1" value="4">
             </div>
           </div>
         </div>
@@ -3703,7 +3747,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
           <div style="display: flex; align-items: center; gap: 12px; min-width: 0;">
             <div id="track-art-banner-preview" style="width: 80px; height: 48px; border-radius: 8px; overflow: hidden; background: var(--md-sys-color-surface-container-high); flex-shrink: 0; display: flex; align-items: center; justify-content: center; position: relative;">
               <img id="track-art-banner-img" alt="" style="width: 100%; height: 100%; object-fit: cover; display: none;">
-              <video id="track-art-banner-vid" src="" autoplay loop muted playsinline style="width: 100%; height: 100%; object-fit: cover; display: none;"></video>
+              <video id="track-art-banner-vid" autoplay loop muted playsinline style="width: 100%; height: 100%; object-fit: cover; display: none;"></video>
               <svg id="track-art-banner-placeholder" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--md-sys-color-on-surface-variant);"><rect x="2" y="6" width="20" height="12" rx="2"></rect><circle cx="8" cy="12" r="1.5"></circle><polyline points="22 15 17 11 11 16"></polyline></svg>
             </div>
             <div style="display: flex; flex-direction: column; min-width: 0;">

@@ -9,21 +9,48 @@ use crate::{Ctx, tools, ytm};
 
 const AUDIO_EXTS: [&str; 8] = ["mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma"];
 
+pub fn load_allowed_files(data_dir: &Path) -> std::collections::HashMap<String, PathBuf> {
+    std::fs::read_to_string(data_dir.join("allowed-files.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<std::collections::HashMap<String, String>>(&s).ok())
+        .map(|m| m.into_iter().map(|(k, v)| (k, PathBuf::from(v))).filter(|(_, p)| p.is_file()).collect())
+        .unwrap_or_default()
+}
+
+fn save_allowed_files(ctx: &Ctx, map: &std::collections::HashMap<String, PathBuf>) {
+    let ser: std::collections::HashMap<&String, std::borrow::Cow<'_, str>> =
+        map.iter().map(|(k, v)| (k, v.to_string_lossy())).collect();
+    if let Ok(text) = serde_json::to_string(&ser) {
+        let _ = std::fs::write(ctx.data_dir.join("allowed-files.json"), text);
+    }
+}
+
 pub fn register_file(ctx: &Ctx, path: &Path) -> String {
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let id = hash_hex(&canon.to_string_lossy());
-    ctx.allowed_files.lock().unwrap().insert(id.clone(), canon);
+    let mut guard = ctx.allowed_files.lock().unwrap();
+    let changed = guard.get(&id) != Some(&canon);
+    if changed {
+        if guard.len() >= 10_000 {
+            guard.retain(|_, p| p.is_file());
+        }
+        guard.insert(id.clone(), canon);
+        save_allowed_files(ctx, &guard);
+    }
     id
 }
 
 pub fn file_url(ctx: &Ctx, path: &Path) -> String {
     let id = register_file(ctx, path);
-    format!(
-        "http://127.0.0.1:{}/__file?t={}&id={}",
-        ctx.port,
-        ctx.token,
-        ytm::urlencode(&id)
-    )
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    match ext {
+        Some(e) => format!("/__file/{}.{e}", ytm::urlencode(&id)),
+        None => format!("/__file/{}", ytm::urlencode(&id)),
+    }
 }
 
 fn hash_hex(s: &str) -> String {
@@ -68,13 +95,12 @@ fn metadata(ctx: &Arc<Ctx>, path: &Path) -> Option<Value> {
 
     let mut cmd = tools::command(tools::tool_path(ctx, "ffmpeg"));
     cmd.args(["-hide_banner", "-i"]).arg(path);
-    let out = cmd.output().ok()?;
-    let info = String::from_utf8_lossy(&out.stderr).to_string();
+    let info = tools::run_cmd_stderr_any(cmd, std::time::Duration::from_secs(12))?;
 
     if !cover.exists() && info.contains("Video:") {
         let mut c = tools::command(tools::tool_path(ctx, "ffmpeg"));
         c.args(["-y", "-v", "error", "-i"]).arg(path).args(["-an", "-frames:v", "1", "-vcodec", "mjpeg"]).arg(&cover);
-        let _ = c.output();
+        let _ = tools::run_cmd_timeout(c, std::time::Duration::from_secs(12));
     }
     let mut title = tag(&info, "title");
     if title.is_empty() {
@@ -99,7 +125,35 @@ fn metadata(ctx: &Arc<Ctx>, path: &Path) -> Option<Value> {
 pub async fn describe(ctx: &Arc<Ctx>, paths: Vec<PathBuf>) -> Value {
     let ctx = ctx.clone();
     let tracks = tauri::async_runtime::spawn_blocking(move || {
-        paths.iter().filter_map(|p| metadata(&ctx, p)).collect::<Vec<Value>>()
+        if paths.len() <= 2 {
+            return paths.iter().filter_map(|p| metadata(&ctx, p)).collect::<Vec<Value>>();
+        }
+        let workers = std::thread::available_parallelism().map(|n| n.get().clamp(2, 6)).unwrap_or(4).min(paths.len());
+        let idx = std::sync::atomic::AtomicUsize::new(0);
+        let results: Mutex<Vec<(usize, Value)>> = Mutex::new(Vec::with_capacity(paths.len()));
+        use std::sync::Mutex;
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                let ctx_ref = &ctx;
+                let paths_ref = &paths;
+                let idx_ref = &idx;
+                let res_ref = &results;
+                s.spawn(move || {
+                    loop {
+                        let i = idx_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= paths_ref.len() {
+                            break;
+                        }
+                        if let Some(v) = metadata(ctx_ref, &paths_ref[i]) {
+                            res_ref.lock().unwrap().push((i, v));
+                        }
+                    }
+                });
+            }
+        });
+        let mut out = results.into_inner().unwrap();
+        out.sort_by_key(|(i, _)| *i);
+        out.into_iter().map(|(_, v)| v).collect::<Vec<Value>>()
     })
     .await
     .unwrap_or_default();
@@ -147,9 +201,14 @@ pub async fn pick_dir(ctx: &Arc<Ctx>) -> Option<PathBuf> {
 
 pub async fn pick_folder(ctx: &Arc<Ctx>) -> Value {
     let Some(dir) = pick_dir(ctx).await else { return json!([]) };
-    let mut files = Vec::new();
-    walk(&dir, 0, &mut files);
-    files.sort();
+    let files = tauri::async_runtime::spawn_blocking(move || {
+        let mut files = Vec::new();
+        walk(&dir, 0, &mut files);
+        files.sort();
+        files
+    })
+    .await
+    .unwrap_or_default();
     describe(ctx, files).await
 }
 
@@ -160,8 +219,13 @@ fn mime_for(path: &Path) -> &'static str {
         Some("wav") => "audio/wav",
         Some("ogg") | Some("opus") => "audio/ogg",
         Some("m4a") | Some("aac") => "audio/mp4",
+        Some("wma") => "audio/x-ms-wma",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
         _ => "application/octet-stream",
     }
 }
@@ -169,8 +233,10 @@ fn mime_for(path: &Path) -> &'static str {
 // Serves an explicitly registered local file (audio, cover, or picked media) with Range support.
 pub async fn serve_file(
     ctx: &Ctx,
+    url_path: &str,
     q: &std::collections::HashMap<String, String>,
     headers: &axum::http::HeaderMap,
+    is_head: bool,
 ) -> axum::response::Response {
     use axum::body::Body;
     let fail = |code: u16| axum::response::Response::builder().status(code).body(Body::empty()).unwrap();
@@ -179,19 +245,24 @@ pub async fn serve_file(
     if !token_ok {
         return fail(403);
     }
-    let Some(id) = q.get("id").filter(|s| !s.is_empty()) else {
+    let path_id = url_path
+        .strip_prefix("/__file/")
+        .map(|seg| seg.split('.').next().unwrap_or(seg))
+        .filter(|s| !s.is_empty());
+    let Some(id) = path_id.or_else(|| q.get("id").map(String::as_str).filter(|s| !s.is_empty())) else {
         return fail(403);
     };
     let Some(path) = ctx.allowed_files.lock().unwrap().get(id).cloned() else {
         return fail(403);
     };
-    serve_trusted_file(path, headers).await
+    serve_trusted_file(path, headers, is_head).await
 }
 
 // Serves a backend-resolved file path (cache, imported library, or registered local file) with Range support.
 pub async fn serve_trusted_file(
     path: PathBuf,
     headers: &axum::http::HeaderMap,
+    is_head: bool,
 ) -> axum::response::Response {
     use axum::body::Body;
     use axum::http::header;
@@ -199,38 +270,73 @@ pub async fn serve_trusted_file(
     let range = headers.get(header::RANGE).and_then(|h| h.to_str().ok()).map(String::from);
     let ranged = range.is_some();
     let path2 = path.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || -> Option<(Vec<u8>, u64, u64, u64)> {
+    let result = tauri::async_runtime::spawn_blocking(move || -> Option<Result<(Vec<u8>, u64, u64, u64), u64>> {
         use std::io::{Read, Seek, SeekFrom};
         let mut f = std::fs::File::open(&path2).ok()?;
         let total = f.metadata().ok()?.len();
+        if is_head {
+            return Some(Ok((Vec::new(), 0, total.saturating_sub(1), total)));
+        }
         if total == 0 {
-            return Some((Vec::new(), 0, 0, 0));
+            return if ranged { Some(Err(0)) } else { Some(Ok((Vec::new(), 0, 0, 0))) };
         }
         let (start, end) = match range {
             Some(r) => {
-                let spec = r.trim().trim_start_matches("bytes=").to_string();
+                let spec = r.trim().trim_start_matches("bytes=");
                 let mut it = spec.splitn(2, '-');
-                let s = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0).min(total - 1);
-                let e = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(total - 1);
-                (s, e.min(total - 1).min(s + 8 * 1024 * 1024))
+                let s_str = it.next().unwrap_or("").trim();
+                let e_str = it.next().unwrap_or("").trim();
+                let (s, e) = if s_str.is_empty() {
+                    let suffix = e_str.parse::<u64>().ok().filter(|&n| n > 0)?;
+                    (total.saturating_sub(suffix), total - 1)
+                } else {
+                    let s = s_str.parse::<u64>().ok()?;
+                    let e = if e_str.is_empty() {
+                        s.saturating_add(2 * 1024 * 1024 - 1).min(total - 1)
+                    } else {
+                        e_str.parse::<u64>().ok()?.min(total - 1).min(s.saturating_add(2 * 1024 * 1024 - 1))
+                    };
+                    (s, e)
+                };
+                if s >= total || e < s {
+                    return Some(Err(total));
+                }
+                (s, e)
             }
             None => (0, total - 1),
         };
         f.seek(SeekFrom::Start(start)).ok()?;
-        let mut buf = vec![0u8; (end - start + 1) as usize];
+        let len = usize::try_from(end - start + 1).ok()?;
+        let mut buf = vec![0u8; len];
         f.read_exact(&mut buf).ok()?;
-        Some((buf, start, end, total))
+        Some(Ok((buf, start, end, total)))
     })
     .await
     .ok()
     .flatten();
-    let Some((buf, start, end, total)) = result else { return fail(404) };
+    let Some(res) = result else { return fail(404) };
+    let (buf, start, end, total) = match res {
+        Ok(t) => t,
+        Err(total) => {
+            return axum::response::Response::builder()
+                .status(416)
+                .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                .body(Body::empty())
+                .unwrap();
+        }
+    };
     let mut b = axum::response::Response::builder()
-        .status(if ranged { 206 } else { 200 })
+        .status(if ranged && !is_head { 206 } else { 200 })
         .header(header::CONTENT_TYPE, mime_for(&path))
         .header("Accept-Ranges", "bytes");
-    if ranged {
-        b = b.header("Content-Range", format!("bytes {start}-{end}/{total}"));
+    if is_head {
+        b = b.header(header::CONTENT_LENGTH, total.to_string());
+    } else if ranged {
+        b = b
+            .header(header::CONTENT_LENGTH, buf.len().to_string())
+            .header("Content-Range", format!("bytes {start}-{end}/{total}"));
+    } else {
+        b = b.header(header::CONTENT_LENGTH, buf.len().to_string());
     }
     b.body(Body::from(buf)).unwrap()
 }

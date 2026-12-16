@@ -2,10 +2,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
 use crate::{Ctx, tools, ytm};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn sanitize(name: &str) -> String {
     let cleaned: String = name
@@ -55,12 +58,16 @@ fn bitrate(q: &HashMap<String, String>) -> &'static str {
 }
 
 async fn fetch_cover(ctx: &Ctx, url: &str, dir: &std::path::Path) -> Option<PathBuf> {
-    let parsed = crate::net::validate_public_http_url(url).await.ok()?;
-    let bytes = ctx.client.get(parsed).send().await.ok()?.bytes().await.ok()?;
+    let resp = crate::net::send_public_get(ctx, url, None, std::time::Duration::from_secs(15)).await.ok()?;
+    if resp.content_length().is_some_and(|len| len > 15 * 1024 * 1024) {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
     if bytes.len() < 500 || bytes.len() > 15 * 1024 * 1024 {
         return None;
     }
-    let path = dir.join(format!("cover_{}.jpg", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("cover_{}_{seq}.jpg", std::process::id()));
     std::fs::write(&path, &bytes).ok()?;
     Some(path)
 }
@@ -76,7 +83,7 @@ pub async fn download(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value {
             None => return json!({ "success": false, "error": "could not find the track" }),
         }
     }
-    let validated = match crate::net::validate_public_http_url(&url).await {
+    let validated = match crate::net::validate_public_http_url_with_proxy(&url, ctx.client.active_proxy().is_some()).await {
         Ok(u) => u.to_string(),
         Err(e) => return json!({ "success": false, "error": e }),
     };
@@ -90,8 +97,8 @@ pub async fn download(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value {
     let quality = valid_quality(q);
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
         let run = |cover: bool| {
-            let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
-            cmd.args(["-q", "--no-warnings", "--no-playlist", "-x", "--audio-format", &ext, "--embed-metadata"]);
+            let mut cmd = tools::ytdlp_command(&ctx2);
+            cmd.args(["-q", "--no-warnings", "--no-playlist", "--socket-timeout", "15", "-x", "--audio-format", &ext, "--embed-metadata"]);
             if ext == "mp3" {
                 if let Some(qv) = quality {
                     cmd.args(["--audio-quality", qv]);
@@ -130,7 +137,8 @@ pub async fn encode(ctx: &Arc<Ctx>, q: &HashMap<String, String>, wav: Vec<u8>) -
     let dir = out_dir(ctx);
     let tmp = dir.join(".tmp");
     let _ = std::fs::create_dir_all(&tmp);
-    let wav_path = tmp.join(format!("render_{}.wav", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let wav_path = tmp.join(format!("render_{}_{seq}.wav", std::process::id()));
     if std::fs::write(&wav_path, &wav).is_err() {
         return json!({ "success": false, "error": "cannot write temporary file" });
     }

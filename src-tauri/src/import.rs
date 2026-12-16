@@ -16,11 +16,20 @@ fn err(status: u16, code: &str, msg: &str) -> Reply {
     (status, json!({ "success": false, "code": code, "error": msg, "status": status }))
 }
 
+const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
+
 fn decode_gzip_bytes(bytes: &[u8], is_gzip: bool) -> Result<Vec<u8>, u16> {
+    if bytes.len() as u64 > MAX_IMPORT_BYTES {
+        return Err(502u16);
+    }
     if is_gzip || bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut decoder = flate2::read::GzDecoder::new(bytes);
+        let decoder = flate2::read::GzDecoder::new(bytes);
+        let mut limited = std::io::Read::take(decoder, MAX_IMPORT_BYTES + 1);
         let mut out = Vec::new();
-        std::io::Read::read_to_end(&mut decoder, &mut out).map_err(|_| 502u16)?;
+        std::io::Read::read_to_end(&mut limited, &mut out).map_err(|_| 502u16)?;
+        if out.len() as u64 > MAX_IMPORT_BYTES {
+            return Err(502u16);
+        }
         Ok(out)
     } else {
         Ok(bytes.to_vec())
@@ -77,8 +86,8 @@ pub async fn playlist_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
         &input,
         &["on.soundcloud.com", "soundcloud.app.goo.gl", "link.deezer.com", "deezer.page.link", "spotify.link", "spoti.fi"],
     ) {
-        if let Ok(r) = ctx.client.get(short_url).timeout(Duration::from_secs(15)).send().await {
-            input = r.url().to_string();
+        if let Some(expanded) = crate::net::expand_short_url(ctx, short_url).await {
+            input = expanded;
         }
     }
     if input.starts_with("spotify:") {
@@ -110,7 +119,7 @@ pub async fn playlist_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     let ctx2 = ctx.clone();
     let target = input.clone();
     let data = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
-        let mut cmd = tools::command(tools::tool_path(&ctx2, "yt-dlp"));
+        let mut cmd = tools::ytdlp_command(&ctx2);
         cmd.args(["--flat-playlist", "-J", "--no-warnings", "--"]).arg(&target);
         let out = tools::run_cmd(cmd)?;
         serde_json::from_str::<Value>(&out).map_err(|e| e.to_string())
@@ -248,8 +257,8 @@ async fn deezer_import(ctx: &Arc<Ctx>, path: &str) -> Reply {
 pub async fn spotify_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     let mut input = input.trim().to_string();
     if let Ok(short_url) = crate::net::validate_host_url(&input, &["spotify.link", "spoti.fi"]) {
-        if let Ok(r) = ctx.client.get(short_url).timeout(Duration::from_secs(15)).send().await {
-            input = r.url().to_string();
+        if let Some(expanded) = crate::net::expand_short_url(ctx, short_url).await {
+            input = expanded;
         }
     }
     let kind_id = [

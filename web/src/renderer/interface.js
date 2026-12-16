@@ -122,7 +122,9 @@
     edge.setAttribute('role','separator');
     edge.setAttribute('aria-orientation','vertical');
     edge.setAttribute('aria-valuemin','260');
-    edge.setAttribute('aria-label',tr('Ширина панели','Panel width'));
+    const syncEdgeLabel = () => edge.setAttribute('aria-label',tr('Ширина панели','Panel width'));
+    syncEdgeLabel();
+    window.addEventListener('jeem:langchange',syncEdgeLabel);
     edge.onpointerdown = e => {
       if (e.button || drag) return;
       edge.setPointerCapture(e.pointerId);

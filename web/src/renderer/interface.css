@@ -260,8 +260,9 @@ body.ui-small .search-box .platform-btn.active span,body.ui-small :is(#ui-back,#
 body.ui-small .top-nav .search-box-wrapper { width:calc(100% - 24px)!important }
 #right-panel.hidden { display:none!important }
 .ui-dialog { margin:auto }
-#view-favorites .ui-sticky { z-index:1000; top:-18px }
-#view-favorites .ui-sticky::before { inset:-14px -12px auto; height:60px }
+#view-favorites { overflow-x:clip }
+#view-favorites .ui-sticky { z-index:1000; top:-18px; max-width:100% }
+#view-favorites .ui-sticky::before { inset:-14px 0 auto; height:60px }
 #view-favorites .ui-sticky button { position:relative }
 #right-panel .right-panel-header-actions:not(:has(*)) { display:none!important }
 #right-panel #ui-source { font-size:14px }
@@ -275,7 +276,7 @@ html[data-ui-style=minimal] #hw-mixes .hw-stack img:last-child { top:8%; right:5
 html[data-ui-style=minimal] #hw-mixes .hw-stack { mask-image:linear-gradient(110deg,transparent 45%,#000 84%) }
 html[data-ui-style=minimal] .hw-mix strong { font-weight:600 }
 html[data-ui-style=studio] #main-content .track-row-thumb-wrap { height:36px; width:36px }
-html[data-ui-style=studio] .ui-panel-scroll { --art-size:min(calc(var(--right-panel-width) - 50px),24vh) }
+html[data-ui-style=studio] .ui-panel-scroll { --art-size:min(calc(var(--right-panel-width,300px) - 50px),24vh) }
 html[data-ui-style=glass] #main-content { border-radius:var(--ui-radius)!important }
 html[data-ui-style=glass] #hw-mixes .hw-mix { background:linear-gradient(120deg,color-mix(in srgb,var(--shade) 68%,#101018) 16%,color-mix(in srgb,var(--tone) 38%,transparent)) }
 html.force-reduced-motion :is(.ui-button,.ui-controls,#right-panel,.hw-stack) { transition:none!important }
@@ -364,7 +365,7 @@ body.wave-view .top-nav .search-box-wrapper { display:none!important }
 #tv-karaoke .lyrics-motion { position:absolute; inset:-18%; pointer-events:none; z-index:0 }
 body.perf #tv-karaoke .lyrics-motion,.force-reduced-motion #tv-karaoke .lyrics-motion { inset:0; transform:none!important }
 
-body:not(.mini) #playbar :is(#btn-playbar-more,#btn-playbar-share,.lyrics-btn-anchor,#visualizer-container,#btn-playbar-quickstart) { display:none!important }
+body:not(.mini) #playbar :is(#btn-playbar-more,#btn-playbar-share,#btn-toggle-lyrics-panel) { display:none!important }
 body:not(.mini) #playbar .playbar-right { justify-content:flex-end; min-width:0; gap:6px }
 body:not(.mini) #playbar #btn-playbar-karaoke { order:-1 }
 body:not(.mini) #playbar #ui-more {

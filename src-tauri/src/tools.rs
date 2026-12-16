@@ -53,14 +53,75 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
-pub fn run_cmd(mut cmd: Command) -> Result<String, String> {
-    let out = cmd.output().map_err(|e| format!("Cannot start tool: {e}"))?;
+pub fn ytdlp_command(ctx: &Ctx) -> Command {
+    let mut cmd = command(tool_path(ctx, "yt-dlp"));
+    if let Some(proxy) = crate::net::active_proxy_url(ctx) {
+        cmd.args(["--proxy", &proxy]);
+    }
+    cmd
+}
+
+pub fn run_cmd(cmd: Command) -> Result<String, String> {
+    run_cmd_timeout(cmd, std::time::Duration::from_secs(90))
+}
+
+fn spawn_with_timeout(mut cmd: Command, timeout: std::time::Duration) -> Result<std::process::Output, String> {
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("Cannot start tool: {e}"))?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        if let Some(mut p) = out_pipe.take() {
+            let _ = p.read_to_end(&mut b);
+        }
+        b
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        if let Some(mut p) = err_pipe.take() {
+            let _ = p.read_to_end(&mut b);
+        }
+        b
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Tool timed out".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Tool wait failed: {e}"));
+            }
+        }
+    };
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(std::process::Output { status, stdout, stderr })
+}
+
+pub fn run_cmd_timeout(cmd: Command, timeout: std::time::Duration) -> Result<String, String> {
+    let out = spawn_with_timeout(cmd, timeout)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let tail: Vec<&str> = err.lines().rev().take(4).collect();
         return Err(tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+pub fn run_cmd_stderr_any(cmd: Command, timeout: std::time::Duration) -> Option<String> {
+    let out = spawn_with_timeout(cmd, timeout).ok()?;
+    Some(String::from_utf8_lossy(&out.stderr).to_string())
 }
 
 pub fn tool_path(ctx: &Ctx, name: &str) -> PathBuf {
@@ -233,12 +294,26 @@ pub fn spawn_ytdlp_updater(ctx: Arc<Ctx>) {
 }
 
 pub async fn install(ctx: Arc<Ctx>) {
-    if ctx.tool_state.lock().unwrap().status == "downloading" {
-        return;
+    {
+        let mut st = ctx.tool_state.lock().unwrap();
+        if st.status == "downloading" {
+            return;
+        }
+        *st = ToolState { status: "downloading".into(), ..Default::default() };
     }
-    set_state(&ctx, |s| {
-        *s = ToolState { status: "downloading".into(), ..Default::default() };
-    });
+    struct ResetGuard(Arc<Ctx>);
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            let mut st = self.0.tool_state.lock().unwrap();
+            if st.status == "downloading" {
+                st.status = "error".into();
+                if st.error.is_empty() {
+                    st.error = "Download interrupted".into();
+                }
+            }
+        }
+    }
+    let _guard = ResetGuard(ctx.clone());
     let result = install_inner(&ctx).await;
     match result {
         Ok(()) => set_state(&ctx, |s| *s = ToolState { status: "ready".into(), percent: 100, ..Default::default() }),
