@@ -40,8 +40,18 @@ fn ignored_version(ctx: &Ctx) -> String {
     ctx.settings.lock().unwrap().get("ignoredUpdate").and_then(|v| v.as_str()).unwrap_or("").to_string()
 }
 
+fn build_updater(ctx: &Ctx) -> Result<tauri_plugin_updater::Updater, tauri_plugin_updater::Error> {
+    let mut builder = ctx.app.updater_builder();
+    if let Some(proxy_str) = ctx.client.effective_http_proxy()
+        && let Ok(url) = reqwest::Url::parse(&proxy_str)
+    {
+        builder = builder.proxy(url);
+    }
+    builder.build()
+}
+
 pub async fn check(ctx: &Arc<Ctx>, manual: bool) -> Value {
-    let updater = match ctx.app.updater() {
+    let updater = match build_updater(ctx) {
         Ok(u) => u,
         Err(e) => return fail(ctx, manual, e.to_string()),
     };
@@ -59,11 +69,13 @@ pub async fn check(ctx: &Arc<Ctx>, manual: bool) -> Value {
             });
             {
                 let mut st = STATE.lock().unwrap();
-                let same = st.update.as_ref().map(|u| u.version == version).unwrap_or(false);
-                if !same {
-                    st.bytes = None;
+                if !st.downloading {
+                    let same = st.update.as_ref().is_some_and(|u| u.version == version);
+                    if !same {
+                        st.bytes = None;
+                    }
+                    st.update = Some(update);
                 }
-                st.update = Some(update);
             }
             emit_obj(ctx, "onUpdateAvailable", info);
             json!({ "ok": true, "available": true })
@@ -140,13 +152,14 @@ pub async fn download(ctx: Arc<Ctx>) {
 }
 
 pub fn install_now(ctx: &Arc<Ctx>) -> Value {
-    let (update, bytes) = {
-        let mut st = STATE.lock().unwrap();
-        (st.update.clone(), st.bytes.take())
+    let pair = {
+        let st = STATE.lock().unwrap();
+        st.update.clone().zip(st.bytes.clone())
     };
-    match (update, bytes) {
-        (Some(u), Some(b)) => match u.install(b) {
+    match pair {
+        Some((u, b)) => match u.install(&b) {
             Ok(()) => {
+                STATE.lock().unwrap().bytes = None;
                 ctx.app.restart();
             }
             Err(e) => {
@@ -154,7 +167,10 @@ pub fn install_now(ctx: &Arc<Ctx>) -> Value {
                 json!({ "ok": false, "error": e.to_string() })
             }
         },
-        _ => json!({ "ok": false, "error": "no update downloaded" }),
+        None => {
+            emit_obj(ctx, "onUpdateError", json!({ "message": "No downloaded update ready to install" }));
+            json!({ "ok": false, "error": "no update downloaded" })
+        }
     }
 }
 

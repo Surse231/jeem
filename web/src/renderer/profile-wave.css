@@ -13,6 +13,7 @@
     linear-gradient(112deg, var(--acc-c2, #282438), var(--acc-c1, #594498));
 }
 .pw-lines { width: 100%; height: 100%; stroke: #ffffff47; stroke-width: 1.2; fill: none }
+body:is([data-theme=light],.theme-light,.light,.light-theme) #profile-banner:not(.has-img) .pw-lines { stroke: color-mix(in srgb, #ffffff 62%, var(--ui-accent)) }
 #profile-banner.has-img .pw-lines { display: none }
 #profile-banner .profile-banner-actions { opacity: 1; top: 12px; right: 12px }
 #view-profile .profile-head { padding: 0 var(--pw-gutter); margin-top: -44px; gap: 16px; align-items: flex-end }

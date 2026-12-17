@@ -1,0 +1,57 @@
+JEEM — СИСТЕМА РЕКОМЕНДАЦИЙ V2 («МОЯ ВОЛНА» И ГЛАВНАЯ)
+
+ЧТО ИЗМЕНИЛОСЬ
+
+1. Чистый модуль ранжирования (src-tauri/src/rank.rs):
+   - Нормализация ключей с приведением «ё» → «е», удалением скобок и feat/ft-суффиксов (fold, first_artist_norm, nkey).
+   - Классификация альтернативных версий треков (alt_version):
+     * Strong: sped up, speed up, slowed, nightcore, 8d / 8d audio, karaoke, bass boosted, reverb, 1 hour / 10 hours / hour loop.
+     * Soft: remix, live, cover, acoustic, instrumental, mashup, extended (только в скобках или после « - », чтобы не задевать названия вроде «Live Your Life» или «Speed of Light»).
+     * Авто-исключение allow_alt_from_seeds: если >=30% (и минимум 2) сидов сами являются Strong-версиями, штраф снимается.
+   - Слияние кандидатов из нескольких радио (merge_radios): суммирование взвешенной поддержки по позициям, подсчёт числа разных радио, сошедшихся на конкретном треке (radios), и источника с максимальным вкладом.
+   - Композитный скоринг (score): поддержка радио + совпадения на уровне трека + согласие по артисту + аффинити артиста + аудио-профиль (sound) + штраф/исключение по скипам конкретного трека (track_neg <= -3.5 выкидывает трек) + мягкий фактор популярности + язык + штраф за альтернативные версии + сниженный шум (0..0.35 вместо прежнего 0..1.1).
+   - Жадный MMR (diversify): разнесение одинаковых артистов и чередование источников радио в выдаче.
+
+2. Серверное ядро рекомендаций (src-tauri/src/vibe.rs, src-tauri/src/ai.rs, src-tauri/src/lib.rs):
+   - Расширено до 6 параллельных радио-слотов (вместо 3) с уникальностью основного артиста: текущий трек (nowPlaying), до 2 позитивных треков текущей сессии (learn.session), только что лайкнутые треки (likedNow) и взвешенные сиды из вкусового профиля.
+   - Резолв YouTube video ID и загрузка всех 6 радио выполняются параллельно через tokio::join!.
+   - Поддержаны необязательные поля learn.session и learn.trackNeg; сохранён формат ответа и совместимость с рекомендациями в «Любимых» (noChart, seeds).
+   - В финальном цикле (включая чарт, тематические подборки и открытия) дополнительно отбрасываются треки с track_neg <= -3.5 и Strong-версии (если пользователь сам их не слушает).
+   - В recommend_similar_artist («Слушают вместе с ...») отсекаются Strong-версии (если сам сид не Strong), а треки, попавшие одновременно и в YouTube Music, и в Deezer, поднимаются в начало выдачи.
+   - В ai::rerank добавлен контекст текущей сессии (Listening this session) и времени суток (Time of day).
+
+3. Клиентская модель обучения и главная (web/src/renderer/app.js, web/src/renderer/home-wave.js):
+   - waveLearnEvent сохраняет id (с приоритетом resolvedYtId), ti и fa для каждого события.
+   - waveLearnPayload даёт 2x-буст событиям за последние 3 часа, отправляет learn.session (до 4 свежих позитивных треков) и learn.trackNeg (накопленные штрафы по скипам/дизлайкам за 60 дней, топ-200).
+   - В window.__jeemHomeBridge добавлен tasteEpoch() (обновляется по мере новых лайков и суточных событий).
+   - Карточки главной «Для тебя» и «Открытия» включают версию 'r2' и tasteEpoch в сигнатуру кеша и обновляются в фоне без очистки карточек и мигания интерфейса.
+
+ИЗМЕНЁННЫЕ И ДОБАВЛЕННЫЕ ФАЙЛЫ
+- src-tauri/src/rank.rs (новый)
+- src-tauri/src/lib.rs
+- src-tauri/src/vibe.rs
+- src-tauri/src/ai.rs
+- web/src/renderer/app.js
+- web/src/renderer/home-wave.js
+- scripts/wave-learn.test.mjs (новый)
+- docs/recommendations-v2.txt (новый)
+
+КАК ПРОВЕРИТЬ
+
+1. Rust-тесты и сборка (в отдельном target-dir, чтобы не конфликтовать с запущенным jeem.exe):
+   cd D:\AI\jeem
+   cargo test --offline --manifest-path src-tauri/Cargo.toml --target-dir D:/AI/jeem/src-tauri/target/home-mix-check --lib -- rank vibe
+   cargo build --offline --manifest-path src-tauri/Cargo.toml --target-dir D:/AI/jeem/src-tauri/target/home-mix-check
+
+2. Синтаксис и JS-тесты:
+   cd D:\AI\jeem
+   node --check web/src/renderer/app.js
+   node --check web/src/renderer/home-wave.js
+   node --test scripts/wave-learn.test.mjs scripts/home-wave.test.mjs scripts/favorites.test.mjs scripts/interface.test.mjs scripts/home-player.test.mjs
+
+3. Результаты проверок:
+   - Rust: 9/9 unit-тестов (rank::tests + vibe::tests) пройдены, сборка dev прошла без ошибок.
+   - JS: синтаксис OK, 28/28 тестов пройдены.
+   - Живая проверка POST /api/vibe на собранном target/home-mix-check/debug/jeem.exe:
+     * Холодный кеш (5 сидов, включая 1 sped up): 12 треков, 12 уникальных артистов, 0 повторов подряд, 0 sped up/nightcore, 2.9 с.
+     * Тёплый кеш (режим «Открытия», familiarity=unknown): 12 треков, 0 утечек знакомых артистов, 0 sped up/nightcore, 28 мс.

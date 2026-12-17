@@ -1,3 +1,29 @@
+# Jeem 0.6.8
+
+## Wave Home & Recommendations v2
+
+- Added the Wave Home experience with an interactive cursor-reactive visualizer, hold-to-tune mood selector, and independent persistent queues for **For you**, **Discoveries**, and time-of-day mixes (**Morning**, **Day**, **Evening**, **Night**) with automatic 05:00 handoff.
+- Rebuilt the recommendation engine (`rank.rs` & `vibe.rs`) with 6 parallel radio slots, composite multi-signal scoring, greedy MMR artist/source diversification, negative track feedback filtering, automatic alt-version suppression (*sped up*, *slowed*, *nightcore*, *8D*, *karaoke*), and dual-catalog matching for **Listened to alongside**.
+- Added **Trending** charts, **New Releases** shelves, horizontal drag-to-scroll rails, and session-aware background taste updates without UI flicker.
+
+## Community moderation & profiles
+
+- Added sequential `#0` public user codes and direct `#code` search alongside legacy friend codes.
+- Added client- and database-level nickname moderation blocking impersonation/homoglyphs, URLs/handles, and RU/EN profanity, plus accidental account exit confirmation and strict sanitization for shared peer tracks.
+
+## Audio engine, downloads & bundled tools
+
+- Fixed crossfade tail volume/mute desynchronization, Volume Normalizer compressor makeup gain balance, `AudioContext` interruption recovery, and audio output device routing (`setSinkId`).
+- Added direct track downloads from streaming catalogs (including SoundCloud HLS streams and long DJ mixes/podcasts), bundled `yt-dlp` and `ffmpeg` sidecar binaries, and reliable child process-tree cleanup on Windows.
+
+## Security, sync & UI polish
+
+- Hardened local IPC/HTTP security: single-use bootstrap auth exchange, isolated media session cookies, DNS-pinned SSRF protection across HTTP redirects and authenticated SOCKS5 proxy bridges, DPAPI secret storage, and atomic SHA-256 verified file writes.
+- Hardened Google Drive Sync against empty-library overwrites, fixed Cyrillic/Unicode artist blocking, preserved custom synced LRC timestamps, and improved Last.fm, Spotify, Apple Music, VK, Yandex Music, and Discord Rich Presence reliability.
+- Restored sidebar drag-resizing and alphabetical playlist/track sorting, kept frameless window controls clickable above open modals, polished light theme contrast across all UI styles, and completed missing Russian translations.
+
+---
+
 # Jeem 0.6.7
 
 ## Community redesign & friend profiles

@@ -118,3 +118,24 @@ test('Missing folders and corrupt storage do not hide playlists', () => {
   }
 });
 
+test('Play and pause morph icon uses a single stroke-free path and opaque solid button colors', () => {
+  const html = readFileSync(new URL('../web/src/renderer/index.html', import.meta.url), 'utf8');
+  const stylesCss = readFileSync(new URL('../web/src/renderer/styles.css', import.meta.url), 'utf8');
+  const interfaceCss = readFileSync(new URL('../web/src/renderer/interface.css', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(html, /morph-path-[12]/);
+  assert.equal(html.match(/class="morph-path"/g)?.length, 2);
+
+  assert.doesNotMatch(stylesCss, /\.morph-path-[12]\b/);
+  assert.match(stylesCss, /\.play-pause-morph path\s*\{[^}]*stroke:\s*none\s*!important/s);
+  const playPath = stylesCss.match(/\.play-pause-morph \.morph-path\s*\{\s*d:\s*path\("([^"]+)"\)/)?.[1];
+  const pausePath = stylesCss.match(/\.btn-play-pause\.playing \.play-pause-morph \.morph-path\s*\{\s*d:\s*path\("([^"]+)"\)/)?.[1];
+  assert.ok(playPath && pausePath);
+  const cmds = d => d.match(/[MLCZ]/g)?.join(' ');
+  assert.equal(cmds(playPath), cmds(pausePath));
+
+  assert.match(interfaceCss, /--ui-base-solid:/);
+  assert.match(interfaceCss, /#playbar #btn-play-pause #play-icon\s*\{[^}]*color:var\(--ui-base-solid/);
+});
+
+

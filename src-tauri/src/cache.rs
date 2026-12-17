@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use crate::Ctx;
 
 const EXTS: [&str; 4] = ["m4a", "webm", "opus", "mp3"];
-const MAX_BYTES: u64 = 120 * 1024 * 1024;
+const MAX_BYTES: u64 = 512 * 1024 * 1024;
+const RANGE_CHUNK: u64 = 4 * 1024 * 1024;
 
 pub fn dir(ctx: &Ctx) -> PathBuf {
     let d = ctx.data_dir.join("cache");
@@ -23,26 +24,82 @@ pub fn load_index(dir: &std::path::Path) -> std::collections::HashMap<String, Va
 }
 
 fn save_index(ctx: &Ctx) {
-    let idx = ctx.cache_index.lock().unwrap();
-    let _ = std::fs::write(dir(ctx).join("index.json"), serde_json::to_string(&*idx).unwrap_or_default());
+    let text = {
+        let idx = ctx.cache_index.lock().unwrap();
+        serde_json::to_string(&*idx).unwrap_or_default()
+    };
+    let _ = crate::atomic_write(&dir(ctx).join("index.json"), text.as_bytes());
+}
+
+pub fn is_windows_reserved_stem(s: &str) -> bool {
+    matches!(
+        s.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 fn safe(s: &str) -> String {
-    s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect()
+    let cleaned: String = s
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if cleaned.is_empty() || is_windows_reserved_stem(&cleaned) {
+        format!("h_{}", crate::sha256_hex16(s))
+    } else {
+        cleaned
+    }
 }
 
-// Stable cache key: the YouTube video id when there is one, otherwise a hash of the page URL.
+fn is_yt_video_id(s: &str) -> bool {
+    s.len() == 11 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+// Stable cache key: the YouTube video id when there is one, otherwise a deterministic SHA-256 prefix of the page URL.
 pub fn key_for(url: &str) -> String {
-    if let Some(i) = url.find("v=") {
-        let id: String = url[i + 2..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
-        if id.len() == 11 {
-            return id;
+    if let Ok(parsed) = reqwest::Url::parse(url) {
+        if let Some((_, v)) = parsed.query_pairs().find(|(k, _)| k == "v")
+            && is_yt_video_id(&v)
+        {
+            return v.into_owned();
+        }
+        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        if host == "youtu.be"
+            && let Some(seg) = parsed.path_segments().and_then(|mut s| s.next())
+            && is_yt_video_id(seg)
+        {
+            return seg.to_string();
+        }
+        if (host == "youtube.com" || host.ends_with(".youtube.com"))
+            && let Some(rest) = parsed.path().strip_prefix("/shorts/")
+        {
+            let seg = rest.split('/').next().unwrap_or("");
+            if is_yt_video_id(seg) {
+                return seg.to_string();
+            }
         }
     }
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    url.hash(&mut h);
-    format!("u{:016x}", h.finish())
+    format!("u{}", crate::sha256_hex16(url))
 }
 
 pub fn file_for(ctx: &Ctx, key: &str) -> Option<PathBuf> {
@@ -139,6 +196,10 @@ pub async fn store_limited(ctx: Arc<Ctx>, key: String, raw_url: String, max: u64
     let result = store_inner(&ctx, &key, &raw_url, max).await;
     if result.is_err() {
         let _ = std::fs::remove_file(dir(&ctx).join(format!("{}.part", safe(&key))));
+        if file_for(&ctx, &key).is_none() {
+            ctx.cache_index.lock().unwrap().remove(&key);
+            save_index(&ctx);
+        }
     }
 }
 
@@ -147,17 +208,34 @@ async fn store_inner(ctx: &Arc<Ctx>, key: &str, raw_url: &str, max: u64) -> Resu
     let part = dir(ctx).join(format!("{}.part", safe(key)));
     let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
     let mut pos: u64 = 0;
-    let mut ext;
+    let mut known_total: u64 = 0;
+    let mut ext = "m4a";
     loop {
-        let end = pos + 4 * 1024 * 1024 - 1;
+        let end = pos + RANGE_CHUNK - 1;
         let range_hdr = format!("bytes={pos}-{end}");
-        let resp = crate::net::send_public_get(ctx, raw_url, Some(&range_hdr), std::time::Duration::from_secs(45)).await?;
+        let mut resp = crate::net::send_public_get(ctx, raw_url, Some(&range_hdr), std::time::Duration::from_secs(45)).await?;
         let status = resp.status().as_u16();
+        if status == 416 && pos > 0 {
+            break;
+        }
         if status != 206 && status != 200 {
             return Err(format!("HTTP {status}"));
         }
-        let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        ext = if ct.contains("webm") { "webm" } else if ct.contains("mpeg") { "mp3" } else if ct.contains("ogg") { "opus" } else { "m4a" };
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        ext = if ct.contains("webm") {
+            "webm"
+        } else if ct.contains("mpeg") {
+            "mp3"
+        } else if ct.contains("ogg") || ct.contains("opus") {
+            "opus"
+        } else {
+            "m4a"
+        };
         let total: u64 = resp
             .headers()
             .get("content-range")
@@ -165,16 +243,35 @@ async fn store_inner(ctx: &Arc<Ctx>, key: &str, raw_url: &str, max: u64) -> Resu
             .and_then(|v| v.rsplit('/').next())
             .and_then(|t| t.parse().ok())
             .unwrap_or(0);
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-        file.write_all(&bytes).map_err(|e| e.to_string())?;
-        pos += bytes.len() as u64;
-        if status == 200 || total == 0 || pos >= total || bytes.is_empty() {
-            break;
+        if total > 0 {
+            known_total = total;
         }
-        if total > max {
+        if known_total > max || resp.content_length().is_some_and(|cl| pos.saturating_add(cl) > max) {
             return Err("too large".into());
         }
+        let mut chunk_bytes: u64 = 0;
+        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+            if pos.saturating_add(chunk.len() as u64) > max {
+                return Err("too large".into());
+            }
+            file.write_all(&chunk).map_err(|e| e.to_string())?;
+            pos += chunk.len() as u64;
+            chunk_bytes += chunk.len() as u64;
+        }
+        if status == 200 || chunk_bytes == 0 {
+            break;
+        }
+        if known_total > 0 && pos >= known_total {
+            break;
+        }
+        if known_total == 0 && chunk_bytes < RANGE_CHUNK {
+            break;
+        }
     }
+    if pos == 0 || (known_total > 0 && pos < known_total) {
+        return Err("incomplete stream".into());
+    }
+    file.flush().map_err(|e| e.to_string())?;
     drop(file);
     std::fs::rename(&part, dir(ctx).join(format!("{}.{ext}", safe(key)))).map_err(|e| e.to_string())
 }
@@ -230,38 +327,53 @@ pub fn delete(ctx: &Ctx, id: &str) -> bool {
 }
 
 pub fn clear(ctx: &Ctx) {
+    let active: std::collections::HashSet<String> =
+        ctx.caching.lock().unwrap().iter().map(|k| safe(k)).collect();
     if let Ok(rd) = std::fs::read_dir(dir(ctx)) {
         for e in rd.flatten() {
-            let _ = std::fs::remove_file(e.path());
+            let p = e.path();
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if p.extension().and_then(|x| x.to_str()) == Some("part") && active.contains(&stem) {
+                continue;
+            }
+            let _ = std::fs::remove_file(p);
         }
     }
     ctx.cache_index.lock().unwrap().clear();
+    save_index(ctx);
 }
 
-#[allow(dead_code)]
-pub fn size(ctx: &Ctx) -> u64 {
+fn inactive_part_bytes(ctx: &Ctx) -> u64 {
+    let active: std::collections::HashSet<String> =
+        ctx.caching.lock().unwrap().iter().map(|k| safe(k)).collect();
     std::fs::read_dir(dir(ctx))
-        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
-        .unwrap_or(0)
-}
-
-pub fn temp_web_size(ctx: &Ctx) -> u64 {
-    let dir_bytes = |p: PathBuf| -> u64 {
-        std::fs::read_dir(p)
-            .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
-            .unwrap_or(0)
-    };
-    let part_bytes: u64 = std::fs::read_dir(dir(ctx))
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("part"))
+                .filter(|e| {
+                    let p = e.path();
+                    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    p.extension().and_then(|x| x.to_str()) == Some("part") && !active.contains(&stem)
+                })
                 .filter_map(|e| e.metadata().ok())
                 .map(|m| m.len())
                 .sum()
         })
+        .unwrap_or(0)
+}
+
+/// Size of temporary art / media cache (`thumbnails/` + stale `.part` stream downloads).
+pub fn audio_art_temp_size(ctx: &Ctx) -> u64 {
+    let thumb_bytes: u64 = std::fs::read_dir(ctx.data_dir.join("thumbnails"))
+        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
         .unwrap_or(0);
-    let cache_json = std::fs::metadata(ctx.data_dir.join("cache.json")).map(|m| m.len()).unwrap_or(0);
-    dir_bytes(ctx.data_dir.join("thumbnails")) + part_bytes + cache_json
+    thumb_bytes + inactive_part_bytes(ctx)
+}
+
+/// Size of temporary web/feed metadata cache (`cache.json`).
+pub fn temp_web_size(ctx: &Ctx) -> u64 {
+    std::fs::metadata(ctx.data_dir.join("cache.json"))
+        .map(|m| m.len())
+        .unwrap_or(0)
 }
 
 pub fn clear_temp_web(ctx: &Ctx) {
@@ -270,14 +382,18 @@ pub fn clear_temp_web(ctx: &Ctx) {
             let _ = std::fs::remove_file(e.path());
         }
     }
+    let active: std::collections::HashSet<String> =
+        ctx.caching.lock().unwrap().iter().map(|k| safe(k)).collect();
     if let Ok(rd) = std::fs::read_dir(dir(ctx)) {
         for e in rd.flatten() {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) == Some("part") {
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if p.extension().and_then(|x| x.to_str()) == Some("part") && !active.contains(&stem) {
                 let _ = std::fs::remove_file(p);
             }
         }
     }
+    let _lock = ctx.cache_file_lock.lock().unwrap();
     let _ = std::fs::remove_file(ctx.data_dir.join("cache.json"));
 }
 
@@ -285,7 +401,7 @@ static THUMB_WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 
 pub fn prune_thumbnails_if_needed(dir: &std::path::Path, max_bytes: u64) {
     let tick = THUMB_WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if tick != 0 && tick % 32 != 0 {
+    if tick != 0 && !tick.is_multiple_of(32) {
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -338,5 +454,32 @@ pub fn analysis_set(ctx: &Ctx, id: &str, analysis: Value) {
     let _lock = ctx.analysis_lock.lock().unwrap();
     let mut all = analysis_all(ctx);
     all.insert(safe(id), analysis);
-    let _ = std::fs::write(analysis_path(ctx), Value::Object(all).to_string());
+    let _ = crate::atomic_write(&analysis_path(ctx), Value::Object(all).to_string().as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_for_extracts_exact_youtube_ids_and_hashes_other_urls_deterministically() {
+        assert_eq!(key_for("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "dQw4w9WgXcQ");
+        assert_eq!(
+            key_for("https://www.youtube.com/watch?prev=12345678901&v=dQw4w9WgXcQ"),
+            "dQw4w9WgXcQ"
+        );
+        assert_eq!(key_for("https://youtu.be/dQw4w9WgXcQ?si=abc"), "dQw4w9WgXcQ");
+        assert_eq!(key_for("https://www.youtube.com/shorts/dQw4w9WgXcQ"), "dQw4w9WgXcQ");
+        let sc = key_for("https://soundcloud.com/artist/track");
+        assert!(sc.starts_with('u') && sc.len() == 17);
+        assert_eq!(sc, key_for("https://soundcloud.com/artist/track"));
+    }
+
+    #[test]
+    fn safe_avoids_empty_non_ascii_and_windows_device_names() {
+        assert!(safe("трек").starts_with("h_"));
+        assert!(safe("CON").starts_with("h_"));
+        assert!(safe("nul").starts_with("h_"));
+        assert_eq!(safe("abc_123-xyz"), "abc_123-xyz");
+    }
 }

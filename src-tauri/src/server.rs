@@ -44,7 +44,7 @@ fn fail(status: u16, msg: &str) -> Response {
     json_response(status, json!({ "success": false, "error": msg }))
 }
 
-fn token_eq(a: &str, b: &str) -> bool {
+pub fn token_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;
@@ -60,6 +60,32 @@ fn is_oauth_callback(path: &str) -> bool {
     matches!(path, "/api/google-callback" | "/api/gsync-callback" | "/api/spotify-callback")
 }
 
+fn is_media_get_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/audio-proxy" | "/api/image-proxy" | "/api/local-track" | "/api/library-file"
+    )
+}
+
+fn requires_post(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/clear-offline-library"
+            | "/api/library-add"
+            | "/api/library-update"
+            | "/api/library-remove"
+            | "/api/save-custom-lyrics"
+            | "/api/save-default-settings"
+            | "/api/proxy-config"
+            | "/api/proxy-test"
+            | "/api/encode"
+            | "/api/ai-test"
+            | "/api/vibe"
+            | "/api/translate"
+            | "/api/i18n-batch"
+    )
+}
+
 fn valid_host(ctx: &Ctx, parts: &Parts) -> bool {
     let Some(host) = parts.headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
         return false;
@@ -68,19 +94,32 @@ fn valid_host(ctx: &Ctx, parts: &Parts) -> bool {
     h == format!("127.0.0.1:{}", ctx.port) || h == format!("localhost:{}", ctx.port)
 }
 
-fn valid_origin(ctx: &Ctx, parts: &Parts) -> bool {
-    let expected = format!("http://127.0.0.1:{}", ctx.port);
-    if let Some(origin) = parts.headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) {
-        if !origin.trim().eq_ignore_ascii_case(&expected) {
+fn valid_origin_headers(port: u16, headers: &axum::http::HeaderMap) -> bool {
+    let exp_ip = format!("http://127.0.0.1:{port}");
+    let exp_lh = format!("http://localhost:{port}");
+    if let Some(raw_origin) = headers.get(header::ORIGIN) {
+        let Ok(origin) = raw_origin.to_str() else {
+            return false;
+        };
+        let o = origin.trim();
+        if !o.eq_ignore_ascii_case(&exp_ip) && !o.eq_ignore_ascii_case(&exp_lh) {
             return false;
         }
     }
-    if let Some(sfs) = parts.headers.get("sec-fetch-site").and_then(|h| h.to_str().ok()) {
-        if sfs.trim().eq_ignore_ascii_case("cross-site") {
+    if let Some(raw_sfs) = headers.get("sec-fetch-site") {
+        let Ok(sfs) = raw_sfs.to_str() else {
+            return false;
+        };
+        let s = sfs.trim();
+        if !s.eq_ignore_ascii_case("same-origin") && !s.eq_ignore_ascii_case("none") {
             return false;
         }
     }
     true
+}
+
+fn valid_origin(ctx: &Ctx, parts: &Parts) -> bool {
+    valid_origin_headers(ctx.port, &parts.headers)
 }
 
 pub fn has_session_cookie(ctx: &Ctx, headers: &axum::http::HeaderMap) -> bool {
@@ -90,26 +129,39 @@ pub fn has_session_cookie(ctx: &Ctx, headers: &axum::http::HeaderMap) -> bool {
         .filter_map(|v| v.to_str().ok())
         .flat_map(|s| s.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .any(|(k, v)| k.trim() == "jeem_session" && token_eq(v.trim(), &ctx.token))
+        .any(|(k, v)| k.trim() == "jeem_session" && token_eq(v.trim(), &ctx.media_token))
+}
+
+pub fn has_header_token_map(ctx: &Ctx, headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("x-jeem-token")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|t| token_eq(t.trim(), &ctx.token))
 }
 
 fn has_header_token(ctx: &Ctx, parts: &Parts) -> bool {
-    parts
-        .headers
-        .get("x-jeem-token")
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|t| token_eq(t, &ctx.token))
-}
-
-fn has_api_auth(ctx: &Ctx, parts: &Parts) -> bool {
-    has_header_token(ctx, parts) || has_session_cookie(ctx, &parts.headers)
+    has_header_token_map(ctx, &parts.headers)
 }
 
 fn with_security_headers(mut resp: Response) -> Response {
     let h = resp.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     resp
+}
+
+fn oauth_html_response(status: u16, html: String) -> Response {
+    Response::builder()
+        .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK))
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(html))
+        .unwrap()
 }
 
 fn parse_query(q: &str) -> HashMap<String, String> {
@@ -133,13 +185,40 @@ async fn handle(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
     }
     let query = parse_query(parts.uri.query().unwrap_or(""));
     let is_head = parts.method == Method::HEAD;
-    let resp = if path == "/__file" || path.starts_with("/__file/") {
+    let is_get_or_head = parts.method == Method::GET || is_head;
+
+    let resp = if path == "/__focus" {
+        if parts.method != Method::POST {
+            return with_security_headers(fail(405, "method not allowed"));
+        }
+        shell::show_main(&ctx.app);
+        ok(json!({ "ok": true, "app": "jeem" }))
+    } else if path == "/__file" || path.starts_with("/__file/") {
+        if !is_get_or_head {
+            return with_security_headers(fail(405, "method not allowed"));
+        }
+        if !has_header_token(&ctx, &parts) && !has_session_cookie(&ctx, &parts.headers) {
+            return with_security_headers(fail(403, "forbidden"));
+        }
         local::serve_file(&ctx, &path, &query, &parts.headers, is_head).await
     } else if let Some(cmd) = path.strip_prefix("/__ipc/") {
         if parts.method != Method::POST || !has_header_token(&ctx, &parts) {
             return with_security_headers(fail(403, "forbidden"));
         }
-        let bytes = match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
+        let max_ipc_body = if matches!(
+            cmd,
+            "storageSaveBatch"
+                | "storageSaveSync"
+                | "writeCacheFile"
+                | "accountExport"
+                | "savePlaylistsJson"
+                | "gsyncPush"
+        ) {
+            64 * 1024 * 1024
+        } else {
+            4 * 1024 * 1024
+        };
+        let bytes = match axum::body::to_bytes(body, max_ipc_body).await {
             Ok(b) => b,
             Err(e) => {
                 log_line(&ctx, &format!("request to {cmd} refused: {e}"));
@@ -148,29 +227,67 @@ async fn handle(State(ctx): State<Arc<Ctx>>, req: Request) -> Response {
         };
         ipc(&ctx, &parts, bytes, cmd).await
     } else if path.starts_with("/api/") {
-        if !oauth_cb && !has_api_auth(&ctx, &parts) {
-            return with_security_headers(fail(403, "forbidden"));
-        }
-        let max_body = if path == "/api/encode" { 256 * 1024 * 1024 } else { 64 * 1024 * 1024 };
-        let bytes = match axum::body::to_bytes(body, max_body).await {
-            Ok(b) => b,
-            Err(e) => {
-                log_line(&ctx, &format!("api request to {path} refused: {e}"));
-                return with_security_headers(fail(413, "request too large"));
+        if oauth_cb {
+            if parts.method != Method::GET {
+                return with_security_headers(fail(405, "method not allowed"));
             }
-        };
-        api(&ctx, &parts, &query, bytes, &path).await
+            api(&ctx, &parts, &query, Bytes::new(), &path).await
+        } else if is_media_get_route(&path) {
+            if !is_get_or_head {
+                return with_security_headers(fail(405, "method not allowed"));
+            }
+            if !has_header_token(&ctx, &parts) && !has_session_cookie(&ctx, &parts.headers) {
+                return with_security_headers(fail(403, "forbidden"));
+            }
+            api(&ctx, &parts, &query, Bytes::new(), &path).await
+        } else {
+            if !has_header_token(&ctx, &parts) {
+                return with_security_headers(fail(403, "forbidden"));
+            }
+            if requires_post(&path) && parts.method != Method::POST {
+                return with_security_headers(fail(405, "method not allowed"));
+            }
+            let bytes = if is_get_or_head {
+                Bytes::new()
+            } else {
+                let max_body = if path == "/api/encode" {
+                    256 * 1024 * 1024
+                } else {
+                    4 * 1024 * 1024
+                };
+                match axum::body::to_bytes(body, max_body).await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        log_line(&ctx, &format!("api request to {path} refused: {e}"));
+                        return with_security_headers(fail(413, "request too large"));
+                    }
+                }
+            };
+            api(&ctx, &parts, &query, bytes, &path).await
+        }
     } else {
-        static_file(&ctx, &path)
+        if !is_get_or_head {
+            return with_security_headers(fail(405, "method not allowed"));
+        }
+        static_file(&ctx, &path, &query, &parts.headers)
     };
     with_security_headers(resp)
 }
 
-fn static_file(ctx: &Ctx, path: &str) -> Response {
+fn static_file(
+    ctx: &Ctx,
+    path: &str,
+    query: &HashMap<String, String>,
+    headers: &axum::http::HeaderMap,
+) -> Response {
     if path == "/" {
+        let loc = match query.get("__jeem_boot") {
+            Some(n) => format!("{INDEX}?__jeem_boot={}", ytm::urlencode(n)),
+            None => INDEX.to_string(),
+        };
         return Response::builder()
             .status(StatusCode::FOUND)
-            .header(header::LOCATION, INDEX)
+            .header(header::LOCATION, loc)
             .body(Body::empty())
             .unwrap();
     }
@@ -189,6 +306,19 @@ fn static_file(ctx: &Ctx, path: &str) -> Response {
     let mut bytes = asset.bytes;
     let is_html = asset.mime_type.starts_with("text/html");
     if is_html {
+        let authorized = has_session_cookie(ctx, headers)
+            || (query
+                .get("__jeem_boot")
+                .is_some_and(|n| token_eq(n, &ctx.boot_nonce))
+                && !ctx.boot_claimed.swap(true, std::sync::atomic::Ordering::SeqCst));
+        if !authorized {
+            return Response::builder()
+                .status(StatusCode::FORBIDDEN)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::from("403 Forbidden"))
+                .unwrap();
+        }
         let html = String::from_utf8_lossy(&bytes).to_string();
         let inject = format!(
             "<head><script>window.__JEEM__={{\"token\":\"{}\"}}</script><script src=\"/src/renderer/jeem-shim.js\"></script>",
@@ -213,7 +343,13 @@ fn static_file(ctx: &Ctx, path: &str) -> Response {
              object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
         );
         builder = builder
-            .header(header::SET_COOKIE, format!("jeem_session={}; HttpOnly; SameSite=Strict; Path=/", ctx.token))
+            .header(
+                header::SET_COOKIE,
+                format!(
+                    "jeem_session={}; HttpOnly; SameSite=Strict; Path=/",
+                    ctx.media_token
+                ),
+            )
             .header(header::CONTENT_SECURITY_POLICY, csp);
     }
     builder.body(Body::from(bytes)).unwrap()
@@ -301,11 +437,11 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
         }
         "/api/gsync-callback" => {
             let (status, html) = gsync::callback(ctx, q).await;
-            Response::builder().status(status).header(header::CONTENT_TYPE, "text/html; charset=utf-8").body(Body::from(html)).unwrap()
+            oauth_html_response(status, html)
         }
         "/api/google-callback" => {
             let (status, html) = google::callback(ctx, q).await;
-            Response::builder().status(status).header(header::CONTENT_TYPE, "text/html; charset=utf-8").body(Body::from(html)).unwrap()
+            oauth_html_response(status, html)
         }
         p if p.starts_with("/api/lastfm/") => {
             let b: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -319,9 +455,12 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
         "/api/track-credits" => ok(extras::credits(ctx, &get("artist"), &get("title")).await),
         "/api/lyrics-words" => ok(extras::words(ctx, &get("title"), &get("artist"), get("duration").parse::<f64>().unwrap_or(0.0)).await),
         "/api/save-custom-lyrics" => {
-            let lyrics = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v.get("lyrics").and_then(Value::as_str).map(String::from));
+            let lyrics = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("lyrics").and_then(Value::as_str).map(String::from));
             match lyrics {
-                Some(l) => match std::fs::write(ytm::custom_lyrics_path(ctx, &get("title"), &get("artist")), l) {
+                Some(l) if l.len() > 512 * 1024 => fail(413, "Lyrics too large"),
+                Some(l) => match crate::atomic_write(&ytm::custom_lyrics_path(ctx, &get("title"), &get("artist")), l.as_bytes()) {
                     Ok(()) => ok(json!({ "success": true })),
                     Err(e) => fail(500, &e.to_string()),
                 },
@@ -413,7 +552,10 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
         "/api/save-default-settings" => {
             if let Ok(v) = serde_json::from_slice::<Value>(&body) {
                 let defaults = v.get("defaults").cloned().unwrap_or_else(|| json!({}));
-                let _ = std::fs::write(ctx.data_dir.join("default-settings.json"), defaults.to_string());
+                let _ = crate::atomic_write(
+                    &ctx.data_dir.join("default-settings.json"),
+                    defaults.to_string().as_bytes(),
+                );
             }
             ok(json!({ "success": true }))
         }
@@ -432,11 +574,7 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
         "/api/spotify-auth-start" => reply(spotify::auth_start(ctx, &get("clientId"))),
         "/api/spotify-callback" => {
             let (status, html) = spotify::callback(ctx, q).await;
-            Response::builder()
-                .status(status)
-                .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-                .body(Body::from(html))
-                .unwrap()
+            oauth_html_response(status, html)
         }
         "/api/spotify-status" => ok(spotify::status(ctx).await),
         "/api/spotify-logout" => {
@@ -544,21 +682,103 @@ async fn podcast_download(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value 
     json!({ "success": true, "downloading": true })
 }
 
+fn sanitize_audio_content_type(raw: Option<&str>) -> Result<&'static str, ()> {
+    let Some(ct_raw) = raw else {
+        return Ok("application/octet-stream");
+    };
+    let essence = ct_raw.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if essence.is_empty() {
+        return Ok("application/octet-stream");
+    }
+    if essence.starts_with("text/html")
+        || essence == "application/xhtml+xml"
+        || essence == "image/svg+xml"
+        || essence.contains("javascript")
+        || essence.contains("ecmascript")
+        || essence == "text/xml"
+        || essence == "application/xml"
+    {
+        return Err(());
+    }
+    let allowed = match essence.as_str() {
+        "audio/mpeg" | "audio/mp3" => "audio/mpeg",
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a" => "audio/mp4",
+        "audio/aac" | "audio/aacp" => "audio/aac",
+        "audio/ogg" => "audio/ogg",
+        "audio/opus" => "audio/opus",
+        "audio/webm" => "audio/webm",
+        "audio/flac" | "audio/x-flac" => "audio/flac",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "audio/wav",
+        "video/mp4" => "video/mp4",
+        "video/webm" => "video/webm",
+        "video/ogg" => "video/ogg",
+        "video/mp2t" => "video/mp2t",
+        "application/ogg" => "application/ogg",
+        "application/vnd.apple.mpegurl" => "application/vnd.apple.mpegurl",
+        "application/x-mpegurl" => "application/x-mpegurl",
+        "application/octet-stream" | "binary/octet-stream" => "application/octet-stream",
+        _ if essence.starts_with("audio/") || essence.starts_with("video/") => "application/octet-stream",
+        _ => "application/octet-stream",
+    };
+    Ok(allowed)
+}
+
+fn detect_image_mime(b: &[u8]) -> Option<&'static str> {
+    if b.len() < 16 {
+        return None;
+    }
+    if b.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if b.len() >= 12
+        && &b[4..8] == b"ftyp"
+        && matches!(&b[8..12], b"avif" | b"avis" | b"heic" | b"mif1")
+    {
+        Some("image/avif")
+    } else if b.starts_with(b"BM") {
+        Some("image/bmp")
+    } else if b.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        Some("image/x-icon")
+    } else {
+        None
+    }
+}
+
 async fn audio_proxy(ctx: &Arc<Ctx>, parts: &Parts, target: &str) -> Response {
     // Range requests are capped so playback starts quickly and seeking stays cheap;
     // un-ranged fetches (track export, waveform/top-moment analysis) stream the full file.
     let mut range_hdr: Option<String> = None;
-    if let Some(raw_range) = parts.headers.get(header::RANGE).and_then(|h| h.to_str().ok()) {
-        let spec = raw_range.trim().trim_start_matches("bytes=");
-        let mut it = spec.splitn(2, '-');
-        let start = it.next().and_then(|x| x.trim().parse::<u64>().ok()).unwrap_or(0);
-        let max_end = start.saturating_add(CHUNK - 1);
-        let last = match it.next().and_then(|x| x.trim().parse::<u64>().ok()) {
-            Some(e) if e < start => return fail(416, "invalid range"),
-            Some(e) => e.min(max_end),
-            None => max_end,
-        };
-        range_hdr = Some(format!("bytes={start}-{last}"));
+    if let Some(raw_range) = parts.headers.get(header::RANGE).and_then(|h| h.to_str().ok())
+        && let Some(spec) = raw_range.trim().strip_prefix("bytes=")
+        && !spec.contains(',')
+        && let Some((s_str, e_str)) = spec.split_once('-')
+    {
+        let s_str = s_str.trim();
+        let e_str = e_str.trim();
+        if s_str.is_empty() {
+            if let Ok(suffix) = e_str.parse::<u64>()
+                && suffix > 0
+            {
+                range_hdr = Some(format!("bytes=-{}", suffix.min(CHUNK)));
+            }
+        } else if let Ok(start) = s_str.parse::<u64>() {
+            let max_end = start.saturating_add(CHUNK - 1);
+            let last = if e_str.is_empty() {
+                max_end
+            } else {
+                match e_str.parse::<u64>() {
+                    Ok(e) if e < start => return fail(416, "invalid range"),
+                    Ok(e) => e.min(max_end),
+                    Err(_) => max_end,
+                }
+            };
+            range_hdr = Some(format!("bytes={start}-{last}"));
+        }
     }
     let resp = match crate::net::send_public_get(ctx, target, range_hdr.as_deref(), std::time::Duration::from_secs(45)).await {
         Ok(r) => r,
@@ -566,8 +786,20 @@ async fn audio_proxy(ctx: &Arc<Ctx>, parts: &Parts, target: &str) -> Response {
         Err(_) => return fail(502, "upstream error"),
     };
     let status = resp.status().as_u16();
-    let mut builder = Response::builder().status(status);
-    for name in ["content-type", "content-length", "content-range", "accept-ranges"] {
+    if matches!(status, 401 | 403) {
+        ctx.stream_cache.lock().unwrap().retain(|_, (_, u)| u != target);
+    }
+    let upstream_ct = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
+    let Ok(safe_ct) = sanitize_audio_content_type(upstream_ct) else {
+        return fail(502, "invalid upstream media content-type");
+    };
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, safe_ct)
+        .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_DISPOSITION, "inline; filename=\"stream.bin\"");
+    for name in ["content-length", "content-range", "accept-ranges"] {
         if let Some(v) = resp.headers().get(name) {
             builder = builder.header(name, v.clone());
         }
@@ -581,25 +813,19 @@ async fn image_proxy(ctx: &Arc<Ctx>, target: &str) -> Response {
     }
     let dir = ctx.data_dir.join("thumbnails");
     let _ = std::fs::create_dir_all(&dir);
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        target.hash(&mut h);
-        format!("{:016x}", h.finish())
-    };
+    let key = crate::sha256_hex16(target);
     let cache = dir.join(format!("proxy-{key}.img"));
-    let mut bytes = std::fs::read(&cache).ok();
+    let mut bytes = std::fs::read(&cache).ok().filter(|b| detect_image_mime(b).is_some());
     if bytes.is_none() {
         match crate::net::send_public_get(ctx, target, None, std::time::Duration::from_secs(6)).await {
             Ok(r) => {
-                if r.status().is_success() && r.content_length().map_or(true, |l| l <= 15 * 1024 * 1024) {
-                    if let Ok(b) = r.bytes().await {
-                        if b.len() > 500 && b.len() <= 15 * 1024 * 1024 {
-                            let _ = std::fs::write(&cache, &b);
-                            crate::cache::prune_thumbnails_if_needed(&dir, 200 * 1024 * 1024);
-                            bytes = Some(b.to_vec());
-                        }
-                    }
+                if r.status().is_success()
+                    && let Ok(b) = crate::net::read_bytes_limited(r, 15 * 1024 * 1024).await
+                    && detect_image_mime(&b).is_some()
+                {
+                    let _ = crate::atomic_write(&cache, &b);
+                    crate::cache::prune_thumbnails_if_needed(&dir, 200 * 1024 * 1024);
+                    bytes = Some(b);
                 }
             }
             Err(e) if e.contains("not allowed") || e.contains("invalid") || e.contains("scheme") || e.contains("missing") => {
@@ -610,17 +836,10 @@ async fn image_proxy(ctx: &Arc<Ctx>, target: &str) -> Response {
     }
     match bytes {
         Some(b) => {
-            let mime = if b.starts_with(&[0x89, b'P', b'N', b'G']) {
-                "image/png"
-            } else if b.starts_with(b"RIFF") {
-                "image/webp"
-            } else if b.starts_with(b"GIF8") {
-                "image/gif"
-            } else {
-                "image/jpeg"
-            };
+            let mime = detect_image_mime(&b).unwrap_or("application/octet-stream");
             Response::builder()
                 .header(header::CONTENT_TYPE, mime)
+                .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox")
                 .header(header::CACHE_CONTROL, "public, max-age=31536000")
                 .body(Body::from(b))
                 .unwrap()
@@ -632,14 +851,18 @@ async fn image_proxy(ctx: &Arc<Ctx>, target: &str) -> Response {
 /// One line in `jeem.log` in the data folder (what "Open logs folder" shows), for things that must not fail silently.
 pub fn log_line(ctx: &Ctx, msg: &str) {
     use std::io::Write;
+    let clean: String = msg
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let path = ctx.data_dir.join("jeem.log");
     // keep the log small
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 512 * 1024) {
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::rename(&path, ctx.data_dir.join("jeem.log.1"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "[{secs}] {msg}");
+        let _ = writeln!(f, "[{secs}] {clean}");
     }
 }
 
@@ -656,20 +879,34 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         "getAppVersion" => json!(ctx.app.package_info().version.to_string()),
         "checkForUpdates" => crate::updater::check(ctx, true).await,
         "updateAction" => crate::updater::action(ctx, arg(0).as_str().unwrap_or("")),
-        "installUpdateNow" => crate::updater::install_now(ctx),
-        "getDataDir" => json!({ "dir": ctx.data_dir.to_string_lossy(), "defaultDir": ctx.data_dir.to_string_lossy(), "isCustom": false }),
+        "installUpdateNow" => {
+            let ctx2 = ctx.clone();
+            tauri::async_runtime::spawn_blocking(move || crate::updater::install_now(&ctx2))
+                .await
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+        }
+        "getDataDir" => json!({ "dir": ctx.data_dir.to_string_lossy(), "defaultDir": ctx.data_dir.to_string_lossy(), "isCustom": ctx.is_custom_data_dir }),
         "getDownloadDir" => {
             let def = crate::default_download_dir(ctx);
-            let custom = shell::get(ctx, "downloadDir").as_str().map(String::from);
+            let custom = shell::get(ctx, "downloadDir").as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
             json!({ "dir": custom.clone().unwrap_or_else(|| def.to_string_lossy().to_string()), "defaultDir": def.to_string_lossy(), "isCustom": custom.is_some() })
         }
         "setDownloadDir" => {
-            let dir = arg(0).as_str().unwrap_or("").to_string();
-            if dir.is_empty() || std::fs::create_dir_all(&dir).is_err() {
+            let dir = arg(0).as_str().unwrap_or("").trim().to_string();
+            let p = std::path::Path::new(&dir);
+            let is_unc = dir.starts_with(r"\\") && !dir.starts_with(r"\\?\");
+            if dir.is_empty() || !p.is_absolute() || is_unc || dir.starts_with(r"\\?\UNC\") || std::fs::create_dir_all(p).is_err() {
                 json!({ "ok": false, "error": "That folder is not writable" })
             } else {
-                shell::set(ctx, "downloadDir", json!(dir));
-                json!({ "ok": true, "dir": dir })
+                let probe = p.join(format!(".jeem_write_test_{}", std::process::id()));
+                let writable = std::fs::write(&probe, b"ok").is_ok();
+                let _ = std::fs::remove_file(&probe);
+                if !writable {
+                    json!({ "ok": false, "error": "That folder is not writable" })
+                } else {
+                    shell::set(ctx, "downloadDir", json!(dir));
+                    json!({ "ok": true, "dir": dir })
+                }
             }
         }
         "resetDownloadDir" => {
@@ -716,7 +953,18 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             shell::sync_media_keys(ctx);
             Value::Null
         }
-        "toggleMiniWindow" => json!(shell::toggle_mini(ctx)),
+        "toggleMiniWindow" => {
+            let ctx2 = ctx.clone();
+            json!(tauri::async_runtime::spawn_blocking(move || shell::toggle_mini(&ctx2)).await.unwrap_or(false))
+        }
+        "getMiniState" => shell::mini_state(ctx),
+        "setMiniPinned" => json!(shell::set_mini_pinned(ctx, arg(0).as_bool().unwrap_or(false))),
+        "setMiniOverlay" => {
+            let ctx2 = ctx.clone();
+            let on = arg(0).as_bool().unwrap_or(false);
+            json!(tauri::async_runtime::spawn_blocking(move || shell::set_mini_overlay(&ctx2, on)).await.unwrap_or(false))
+        }
+        "setMiniOverlayConfig" => shell::set_mini_overlay_config(ctx, arg(0)),
         "setMiniLyrics" => json!(shell::set_mini_lyrics(ctx, arg(0).as_bool().unwrap_or(false))),
         "openLogsFolder" => {
             use tauri_plugin_opener::OpenerExt;
@@ -747,11 +995,37 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         "saveSocialIdentity" => json!(crate::identity::save(ctx, arg(0))),
         "storageInitSync" => {
             let _lock = ctx.storage_lock.lock().unwrap();
-            std::fs::read_to_string(ctx.data_dir.join("storage.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
-                .unwrap_or(Value::Null)
+            let storage_path = ctx.data_dir.join("storage.json");
+            if !storage_path.exists() {
+                json!({})
+            } else {
+                let mut raw_res = std::fs::read_to_string(&storage_path);
+                for _ in 0..2 {
+                    if raw_res.as_ref().is_ok_and(|s| !s.trim().is_empty()) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(35));
+                    raw_res = std::fs::read_to_string(&storage_path);
+                }
+                let backup_corrupt = |reason: &str| -> Value {
+                    let secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let bak = ctx.data_dir.join(format!("storage.json.corrupt-{secs}.bak"));
+                    let _ = std::fs::copy(&storage_path, &bak);
+                    log_line(ctx, &format!("storage.json error ({reason}); backed up to {}", bak.display()));
+                    json!({ "__jeem_storage_error": true })
+                };
+                match raw_res {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+                    Ok(s) => match serde_json::from_str::<Value>(&s) {
+                        Ok(v) if v.is_object() => v,
+                        Ok(_) => backup_corrupt("root value is not an object"),
+                        Err(e) => backup_corrupt(&e.to_string()),
+                    },
+                    Err(e) => backup_corrupt(&e.to_string()),
+                }
+            }
         }
         "storageSaveBatch" | "storageSaveSync" => {
             let data = arg(0);
@@ -762,28 +1036,27 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
                 let text = data.to_string();
                 let _lock = ctx.storage_lock.lock().unwrap();
                 let file = ctx.data_dir.join("storage.json");
-                let tmp = ctx.data_dir.join("storage.json.tmp");
-                let mut result = json!({ "ok": true, "bytes": text.len() });
-                // write beside the file and swap, so a crash never leaves half a file; if the swap is refused, write the file itself
-                let swapped = std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &file));
-                if let Err(e) = swapped {
-                    log_line(ctx, &format!("storage swap failed ({e}), writing the file directly"));
-                    if let Err(e2) = std::fs::write(&file, &text) {
-                        log_line(ctx, &format!("storage save failed: {e2}"));
-                        result = json!({ "ok": false, "error": e2.to_string() });
+                match crate::atomic_write(&file, text.as_bytes()) {
+                    Ok(()) => json!({ "ok": true, "bytes": text.len() }),
+                    Err(e) => {
+                        log_line(ctx, &format!("storage save failed: {e}"));
+                        json!({ "ok": false, "error": e.to_string() })
                     }
                 }
-                result
             }
         }
-        "readCacheFile" => std::fs::read_to_string(ctx.data_dir.join("cache.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .unwrap_or(Value::Null),
+        "readCacheFile" => {
+            let _lock = ctx.cache_file_lock.lock().unwrap();
+            std::fs::read_to_string(ctx.data_dir.join("cache.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .unwrap_or(Value::Null)
+        }
         "writeCacheFile" => {
             let data = arg(0);
             if data.is_object() {
-                let _ = std::fs::write(ctx.data_dir.join("cache.json"), data.to_string());
+                let _lock = ctx.cache_file_lock.lock().unwrap();
+                let _ = crate::atomic_write(&ctx.data_dir.join("cache.json"), data.to_string().as_bytes());
             }
             Value::Null
         }
@@ -803,10 +1076,9 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             Value::Null
         }
         "maximizeWindow" => {
-            if ctx.mini.lock().unwrap().is_some() {
+            if shell::is_mini(ctx) {
                 shell::toggle_mini(ctx);
-            }
-            if let Some(w) = &win {
+            } else if let Some(w) = &win {
                 if w.is_maximized().unwrap_or(false) { let _ = w.unmaximize(); } else { let _ = w.maximize(); }
             }
             Value::Null
@@ -833,7 +1105,7 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         }
         "welcomeFinish" => {
             let detail = arg(0);
-            let _ = std::fs::write(ctx.data_dir.join("first-run-done"), "1");
+            let _ = crate::atomic_write(&ctx.data_dir.join("first-run-done"), b"1");
             if detail.is_object() && detail.get("skipped").and_then(Value::as_bool) != Some(true) {
                 *ctx.welcome_result.lock().unwrap() = Some(detail);
             }
@@ -846,16 +1118,20 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         "pickLocalFiles" => local::pick_files(ctx).await,
         "pickLocalFolder" => local::pick_folder(ctx).await,
         "rescanLocalMetadata" => {
-            let paths: Vec<std::path::PathBuf> = arg(0)
+            let raw_paths: Vec<std::path::PathBuf> = arg(0)
                 .as_array()
                 .map(|a| a.iter().filter_map(|v| v.as_str().map(std::path::PathBuf::from)).collect())
                 .unwrap_or_default();
-            local::describe(ctx, paths).await
+            let authorized = local::filter_authorized_paths(ctx, raw_paths);
+            local::describe(ctx, authorized).await
         }
         "pickDownloadDir" | "pickDataDir" => {
             local::pick_dir(ctx).await.map_or(Value::Null, |d| json!(d.to_string_lossy()))
         }
-        "getCacheSize" => json!({ "audio": 0, "web": crate::cache::temp_web_size(ctx) }),
+        "getCacheSize" => json!({
+            "audio": crate::cache::audio_art_temp_size(ctx),
+            "web": crate::cache::temp_web_size(ctx)
+        }),
         "clearCache" => {
             crate::cache::clear_temp_web(ctx);
             json!(true)
@@ -954,4 +1230,56 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         _ => Value::Null,
     };
     ok(json!({ "result": result }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+
+    #[test]
+    fn valid_origin_rejects_same_site_cross_site_and_null_origin() {
+        let mut h = HeaderMap::new();
+        assert!(valid_origin_headers(38472, &h));
+
+        h.insert(header::ORIGIN, HeaderValue::from_static("http://127.0.0.1:38472"));
+        h.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(valid_origin_headers(38472, &h));
+
+        h.insert(header::ORIGIN, HeaderValue::from_static("http://localhost:38472"));
+        assert!(valid_origin_headers(38472, &h));
+
+        // Different port on localhost sends Sec-Fetch-Site: same-site -> must be rejected
+        h.remove(header::ORIGIN);
+        h.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
+        assert!(!valid_origin_headers(38472, &h));
+
+        h.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!valid_origin_headers(38472, &h));
+
+        h.insert("sec-fetch-site", HeaderValue::from_static("none"));
+        h.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!valid_origin_headers(38472, &h));
+    }
+
+    #[test]
+    fn audio_proxy_blocks_executable_and_html_content_types() {
+        assert_eq!(sanitize_audio_content_type(Some("audio/mpeg")), Ok("audio/mpeg"));
+        assert_eq!(sanitize_audio_content_type(Some("video/webm; codecs=opus")), Ok("video/webm"));
+        assert_eq!(
+            sanitize_audio_content_type(Some("application/vnd.apple.mpegurl")),
+            Ok("application/vnd.apple.mpegurl")
+        );
+        assert_eq!(sanitize_audio_content_type(Some("image/jpeg")), Ok("application/octet-stream"));
+        assert!(sanitize_audio_content_type(Some("text/html; charset=utf-8")).is_err());
+        assert!(sanitize_audio_content_type(Some("image/svg+xml")).is_err());
+        assert!(sanitize_audio_content_type(Some("application/javascript")).is_err());
+    }
+
+    #[test]
+    fn image_mime_distinguishes_webp_from_wav_and_rejects_html() {
+        assert_eq!(detect_image_mime(b"RIFF\x24\x00\x00\x00WEBPVP8 123456"), Some("image/webp"));
+        assert_eq!(detect_image_mime(b"RIFF\x24\x00\x00\x00WAVEfmt 123456"), None);
+        assert_eq!(detect_image_mime(b"<!doctype html><title>404</title>"), None);
+    }
 }

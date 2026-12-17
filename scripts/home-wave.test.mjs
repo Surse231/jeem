@@ -622,3 +622,247 @@ test('Horizontal scrollable shelves support LMB drag-to-scroll and suppress acci
   timers.forEach(fn => fn());
   assert.equal(rootCaptureClicks.size, 0);
 });
+
+test('Holding on the My Wave visualizer opens wave mood/tuning menu near pointer and ignores short clicks or drags', () => {
+  const rootListeners = new Map();
+  const rootCaptures = new Map();
+  const introListeners = new Map();
+  const winListeners = new Map();
+  const docListeners = new Map();
+  let nextTimerId = 1;
+  const timers = new Map();
+
+  const introRect = { left: 80, top: 70, right: 1080, bottom: 310, width: 1000, height: 240 };
+  const canvasRect = { left: 440, top: 70, right: 1080, bottom: 310, width: 640, height: 240 };
+  const introClasses = new Set();
+  const moodFieldset = { offsetTop: 78, offsetHeight: 68 };
+  const moodBtn = { dataset: { group: 'mood', value: 'calm' }, setAttribute() {}, closest: sel => (sel === 'fieldset' ? moodFieldset : null) };
+  const optionsBox = {
+    hidden: true,
+    offsetWidth: 456,
+    offsetHeight: 280,
+    scrollHeight: 280,
+    clientHeight: 280,
+    scrollTop: 0,
+    style: { left: '', top: '', maxHeight: '' },
+    getBoundingClientRect() {
+      const topOffset = this.style.top ? parseFloat(this.style.top) : 203;
+      return { left: introRect.left, top: introRect.top + topOffset, width: 456, height: 280 };
+    },
+    querySelector: sel => (sel === '[data-group="mood"]' ? moodBtn : null),
+  };
+  let tuneExpanded = 'false';
+  const tuneBtn = {
+    setAttribute(name, val) { if (name === 'aria-expanded') tuneExpanded = val; },
+    focus() {},
+  };
+  const startBtn = { textContent: '', innerHTML: '', disabled: false };
+  const greetingEl = { textContent: '' };
+  const summaryEl = { textContent: '', title: '' };
+  const mixNode = { childElementCount: 0, hidden: true, innerHTML: '', style: {}, contains: () => false };
+  const emptyNode = { hidden: true, innerHTML: '', replaceChildren() {}, style: {}, querySelectorAll: () => [] };
+
+  const intro = {
+    classList: { add: c => introClasses.add(c), remove: c => introClasses.delete(c) },
+    getBoundingClientRect: () => introRect,
+    addEventListener(ev, fn) { introListeners.set(ev, fn); },
+    removeEventListener(ev, fn) { if (introListeners.get(ev) === fn) introListeners.delete(ev); },
+  };
+  const canvas = {
+    parentElement: intro,
+    clientWidth: 640,
+    clientHeight: 240,
+    width: 640,
+    height: 240,
+    getBoundingClientRect: () => canvasRect,
+    getContext: () => ({
+      createLinearGradient: () => ({ addColorStop() {} }),
+      clearRect() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      stroke() {},
+    }),
+  };
+
+  const elements = new Map([
+    ['canvas', canvas],
+    ['.hw-intro', intro],
+    ['#hw-options', optionsBox],
+    ['#hw-tune', tuneBtn],
+    ['#hw-start', startBtn],
+    ['#hw-greeting', greetingEl],
+    ['#hw-summary', summaryEl],
+    ['#hw-mixes', mixNode],
+    ['#hw-onboard', emptyNode],
+    ['#hw-recent', emptyNode],
+    ['#hw-releases', emptyNode],
+    ['#hw-similar', emptyNode],
+    ['#hw-artists', emptyNode],
+    ['#hw-playlists', emptyNode],
+    ['#hw-trending', emptyNode],
+  ]);
+
+  let mountedHtml = '';
+  const root = {
+    childElementCount: 0,
+    setAttribute() {},
+    set innerHTML(val) { mountedHtml = val; this.childElementCount = 1; },
+    get innerHTML() { return mountedHtml; },
+    querySelector: sel => elements.get(sel) || emptyNode,
+    querySelectorAll: sel => (sel === '[data-group]' ? [moodBtn] : []),
+    addEventListener(ev, fn, capture) {
+      if (capture) {
+        if (!rootCaptures.has(ev)) rootCaptures.set(ev, new Set());
+        rootCaptures.get(ev).add(fn);
+      } else {
+        rootListeners.set(ev, fn);
+      }
+    },
+    removeEventListener(ev, fn, capture) {
+      if (capture) rootCaptures.get(ev)?.delete(fn);
+      else if (rootListeners.get(ev) === fn) rootListeners.delete(ev);
+    },
+  };
+
+  const window = {
+    innerHeight: 900,
+    HomeCache: { get: () => null, set() {} },
+    addEventListener(ev, fn) { winListeners.set(ev, fn); },
+    removeEventListener(ev, fn) { if (winListeners.get(ev) === fn) winListeners.delete(ev); },
+    __jeemHomeBridge: {
+      getState: () => ({ favorites: [], history: [], currentTrack: null, vibeTracks: [], playbackToken: 0, region: 'RU' }),
+      getActiveMix: () => null,
+      getMixPool: () => [],
+      getTrendingCached: () => [],
+      getKnownTrackKeys: () => [],
+      getKnownArtists: () => [],
+      getListenedArtists: () => [],
+      getPlaylists: () => [],
+      getJumpBack: () => [],
+      getCachedNewReleases: () => [],
+      fetchNewReleases: async () => ({ releases: [] }),
+      fetchWaveTracks: async () => [],
+      loadTrending: async () => {},
+      getWaveSettings: () => ({ activity: '', mood: 'calm', familiarity: '', language: '' }),
+      saveWaveSettings() {},
+      enabled: () => true,
+      artistBlocked: () => false,
+      allowed: () => true,
+      artistKey: a => String(a || '').toLowerCase(),
+      trackKey: t => `${t.artist}::${t.title}`,
+      getPulse: () => 0,
+    },
+  };
+  const document = {
+    hidden: false,
+    getElementById: () => root,
+    documentElement: { classList: { contains: () => false } },
+    body: { classList: { contains: cls => cls === 'home-wave' } },
+    addEventListener(ev, fn) { docListeners.set(ev, fn); },
+    removeEventListener(ev, fn) { if (docListeners.get(ev) === fn) docListeners.delete(ev); },
+  };
+  class StubObserver { observe() {} disconnect() {} }
+  const context = {
+    window,
+    document,
+    innerHeight: 900,
+    devicePixelRatio: 1,
+    AbortSignal,
+    IntersectionObserver: StubObserver,
+    ResizeObserver: StubObserver,
+    MutationObserver: StubObserver,
+    getComputedStyle: () => ({ color: '#b49cff', outlineColor: '#61e3ee' }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    performance: { now: () => 16 },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    localStorage: { getItem: key => (key === 'jeem_ui_lang' ? 'ru' : null) },
+    setTimeout(fn, delay) {
+      const id = nextTimerId++;
+      timers.set(id, { fn, delay });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+  };
+
+  vm.runInNewContext(source, context);
+  window.JeemHomeWave.refresh();
+  assert.ok(introListeners.has('pointerdown'), 'watchCanvas attaches pointerdown hold listener');
+
+  const flushHoldTimers = () => {
+    for (const [id, entry] of [...timers.entries()]) {
+      if (entry.delay === 320) {
+        timers.delete(id);
+        entry.fn();
+      }
+    }
+  };
+  const flushZeroTimers = () => {
+    for (const [id, entry] of [...timers.entries()]) {
+      if (!entry.delay) {
+        timers.delete(id);
+        entry.fn();
+      }
+    }
+  };
+
+  const vizTarget = { closest: () => null };
+
+  // 1. Short click (< 320ms) on visualizer does NOT open #hw-options
+  introListeners.get('pointerdown')({ button: 0, pointerId: 1, pointerType: 'mouse', clientX: 820, clientY: 180, target: vizTarget });
+  assert.equal(introClasses.has('hw-holding'), true);
+  winListeners.get('pointerup')({ pointerId: 1 });
+  flushHoldTimers();
+  assert.equal(optionsBox.hidden, true);
+  assert.equal(introClasses.has('hw-holding'), false);
+
+  // 2. Dragging > 12px before 320ms cancels hold
+  introListeners.get('pointerdown')({ button: 0, pointerId: 2, pointerType: 'mouse', clientX: 820, clientY: 180, target: vizTarget });
+  winListeners.get('pointermove')({ pointerId: 2, clientX: 845, clientY: 180 });
+  flushHoldTimers();
+  assert.equal(optionsBox.hidden, true);
+
+  // 3. Pressing on buttons/title or outside visualizer rect does NOT start hold
+  const buttonTarget = { closest: sel => (sel.includes('button') ? tuneBtn : null) };
+  introListeners.get('pointerdown')({ button: 0, pointerId: 3, pointerType: 'mouse', clientX: 820, clientY: 180, target: buttonTarget });
+  flushHoldTimers();
+  assert.equal(optionsBox.hidden, true);
+
+  introListeners.get('pointerdown')({ button: 0, pointerId: 4, pointerType: 'mouse', clientX: 150, clientY: 180, target: vizTarget });
+  flushHoldTimers();
+  assert.equal(optionsBox.hidden, true);
+
+  // 4. Holding >= 320ms on visualizer opens #hw-options anchored near hold point and swallows release click
+  introListeners.get('pointerdown')({ button: 0, pointerId: 5, pointerType: 'mouse', clientX: 820, clientY: 180, target: vizTarget });
+  flushHoldTimers();
+  assert.equal(optionsBox.hidden, false);
+  assert.equal(tuneExpanded, 'true');
+  assert.match(optionsBox.style.left, /^clamp\(0px, \d+px, calc\(100% - 456px\)\)$/);
+  assert.match(optionsBox.style.top, /^\d+px$/);
+  assert.equal(rootCaptures.get('contextmenu')?.size, 1);
+
+  winListeners.get('pointerup')({ pointerId: 5 });
+  assert.equal(rootCaptures.get('click')?.size, 1);
+  let releaseClickStopped = false;
+  for (const fn of rootCaptures.get('click')) {
+    fn({ preventDefault() {}, stopPropagation() { releaseClickStopped = true; } });
+  }
+  assert.equal(releaseClickStopped, true);
+  flushZeroTimers();
+  assert.equal(rootCaptures.get('click')?.size, 0);
+  assert.equal(rootCaptures.get('contextmenu')?.size, 0);
+
+  // 5. While #hw-options is already open, pressing outside on visualizer closes via document pointerdown and does not re-open
+  introListeners.get('pointerdown')({ button: 0, pointerId: 6, pointerType: 'mouse', clientX: 820, clientY: 180, target: vizTarget });
+  docListeners.get('pointerdown')({ target: vizTarget });
+  assert.equal(optionsBox.hidden, true);
+  flushHoldTimers();
+  assert.equal(optionsBox.hidden, true);
+
+  // 6. Opening via #hw-tune button resets inline left/top back to CSS default
+  rootListeners.get('click')({ target: { dataset: { act: 'tune' }, closest(sel) { return sel === 'button[data-act]' ? this : null; } } });
+  assert.equal(optionsBox.hidden, false);
+  assert.equal(optionsBox.style.left, '');
+  assert.equal(optionsBox.style.top, '');
+});

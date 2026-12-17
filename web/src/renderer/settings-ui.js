@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  window.JEEM_RU_DICT = Object.assign(window.JEEM_RU_DICT || {}, {
+  const SETTINGS_RU_ENTRIES = {
     'General': 'Основные',
     'Appearance': 'Оформление',
     'Playback & Lyrics': 'Звук и тексты',
@@ -14,6 +14,10 @@
     'Window & System': 'Окно и система',
     'Search & Home': 'Поиск и главная',
     'Background & Banners': 'Фон и баннеры',
+    'Theme': 'Тема',
+    'Banners': 'Баннеры',
+    'Background': 'Фон',
+    'Mesh & Glow': 'Градиент и свечение',
     'Visualizer': 'Визуализатор',
     'Style & CSS': 'Стиль и CSS',
     'Audio & Player': 'Звук и плеер',
@@ -33,7 +37,21 @@
     'Play My Vibe': 'Включить Мою волну',
     'Resume last': 'Продолжить трек',
     'Toggle autoplay': 'Переключить автовоспроизведение',
-  });
+  };
+
+  function registerSettingsTranslations() {
+    window.JEEM_RU_DICT = Object.assign(window.JEEM_RU_DICT || {}, SETTINGS_RU_ENTRIES);
+    if (window.BUILTIN_UI_DICT && window.BUILTIN_UI_DICT.ru) {
+      Object.assign(window.BUILTIN_UI_DICT.ru, SETTINGS_RU_ENTRIES);
+    }
+    if (typeof window.__jeemExtendRuDict === 'function') {
+      try { window.__jeemExtendRuDict(SETTINGS_RU_ENTRIES); } catch (_) {}
+    }
+    if (typeof window.__jeemBumpRuDict === 'function') {
+      try { window.__jeemBumpRuDict(); } catch (_) {}
+    }
+  }
+  registerSettingsTranslations();
 
   const CAT_ALIASES = {
     interface: 'general',
@@ -45,36 +63,51 @@
     tracks: 'playback',
   };
 
+  const HIDDEN_BY_DEFAULT_CATS = new Set(['custom-themes', 'plugins']);
+
   const SECTION_RESET_KEYS = {
     general: [
       'jeem_ui_lang', 'devsize_ui_scale', 'jeem_font_scale', 'jeem_tray_on_close',
+      'jeem_overlay_mode', 'jeem_overlay_scale',
+      'jeem_keyboard_shortcuts', 'jeem_app_shortcuts', 'jeem_global_shortcuts', 'jeem_global_shortcuts_enabled',
+      'jeem_win_global_media_keys', 'jeem_legacy_media_keys', 'jeem_multi_instance',
       'jeem_perf_mode', 'jeem_adv_reduce_motion', 'jeem_search_pos', 'jeem_platform',
       'jeem_compact_engine_btns', 'jeem_hide_engine_btns', 'jeem_search_artists',
       'jeem_adv_classic_sidebar', 'jeem_sidebar_order', 'jeem_home_order',
-      'jeem_adv_my_wave', 'jeem_adv_jump_back', 'jeem_show_albums',
+      'jeem_wave_order', 'jeem_wave_hidden', 'jeem_wave_ai', 'jeem_music_region',
+      'jeem_adv_my_wave', 'jeem_adv_jump_back', 'jeem_adv_fav_artists', 'jeem_show_albums',
     ],
     appearance: [
       'jeem_ui_style', 'jeem_pause_custom', 'jeem_right_panel_width',
       'jeem_theme_mode', 'jeem_palette_style', 'jeem_theme_accent', 'jeem_theme_intensity',
       'jeem_theme_brightness', 'jeem_adv_intensity_bg', 'jeem_highlight_buttons',
       'jeem_adv_banners', 'jeem_adv_track_banners', 'jeem_banner_fit', 'jeem_banner_blur',
-      'jeem_banner_opacity', 'jeem_banner_fade', 'jeem_bg_opacity', 'jeem_bg_blur',
+      'jeem_banner_opacity', 'jeem_banner_fade', 'jeem_banner_media', 'jeem_banner_media_type',
+      'jeem_BannerFx', 'jeem_acc_banner_fx',
+      'jeem_custom_bg_enabled', 'jeem_custom_bg', 'jeem_custom_bg_type', 'jeem_bg_opacity', 'jeem_bg_blur',
       'jeem_adv_cover_bg', 'jeem_cover_bg_brightness', 'jeem_adv_mesh_gradient',
-      'jeem_mesh_brightness', 'jeem_adv_mesh_follow_intensity', 'jeem_adv_mesh_cover_color',
-      'jeem_adv_ui_alpha_auto', 'jeem_adv_my_wave_ambient', 'jeem_adv_page_glow_gradients',
-      'jeem_bar_wave', 'jeem_bar_viz_pos', 'jeem_bar_viz_opacity', 'jeem_viz_sens',
-      'jeem_viz_smooth', 'jeem_viz_style', 'jeem_tvk_visualizer', 'jeem_tvk_visualizer_lyrics',
-      'jeem_tvk_visualizer_opacity', 'jeem_tvk_bg_blur', 'jeem_font', 'jeem_art_font',
+      'jeem_mesh_brightness', 'jeem_mesh_cfg', 'jeem_adv_mesh_follow_intensity', 'jeem_adv_mesh_cover_color',
+      'jeem_adv_ui_alpha_auto', 'jeem_ui_alpha', 'jeem_panel_blur', 'jeem_corner_radius',
+      'jeem_adv_my_wave_ambient', 'jeem_adv_page_glow_gradients',
+      'jeem_bar_wave', 'jeem_bar_viz_pos', 'jeem_bar_viz_opacity', 'jeem_bar_viz_sens', 'jeem_bar_viz_smooth',
+      'jeem_viz_sens', 'jeem_viz_smooth', 'jeem_viz_style',
+      'jeem_tvk_visualizer', 'jeem_tvk_visualizer_lyrics', 'jeem_tvk_visualizer_opacity', 'jeem_tvk_bg_blur', 'jeem_tvk',
+      'jeem_font', 'jeem_art_font', 'jeem_home_icon',
       'jeem_icon_pack', 'jeem_icon_wght', 'jeem_icon_fill', 'jeem_np_align',
       'jeem_track_row_style', 'jeem_play_btn_bg', 'jeem_m3_cover', 'jeem_m3_hero_covers',
-      'jeem_adv_hide_titlebar', 'jeem_no_hand_cursor', 'jeem_adv_clip_fx',
+      'jeem_adv_hide_titlebar', 'jeem_no_hand_cursor', 'jeem_adv_clip_fx', 'jeem_custom_css',
     ],
     playback: [
-      'jeem_audio_quality', 'jeem_crossfade_enabled', 'jeem_crossfade', 'jeem_persist_sound_settings', 'jeem_smooth_presets',
+      'jeem_audio_quality', 'jeem_audio_normalize', 'jeem_audio_output_device', 'jeem_stream_timeout', 'jeem_autoplay',
+      'jeem_crossfade_enabled', 'jeem_crossfade', 'jeem_persist_sound_settings', 'jeem_smooth_presets',
       'jeem_wavy_progress', 'jeem_progress_knob', 'jeem_progress_bg', 'jeem_adv_autohide_timestamps',
-      'jeem_adv_connected_audio', 'jeem_adv_track_credits', 'jeem_sp_table_cols',
-      'jeem_show_explicit', 'jeem_show_source_logo', 'jeem_adv_online_lyrics',
+      'jeem_adv_top_moment', 'jeem_adv_connected_audio', 'jeem_adv_track_credits', 'jeem_adv_credits_fallback',
+      'jeem_sp_table_cols', 'jeem_classic_track_rows', 'jeem_adv_classic_track_rows',
+      'jeem_show_track_numbers', 'jeem_adv_show_track_numbers',
+      'jeem_show_explicit', 'jeem_show_source_logo', 'jeem_fav_header', 'jeem_show_fav_recs', 'jeem_show_playlist_recs',
+      'jeem_adv_online_lyrics', 'jeem_lyrics_source',
       'jeem_adv_lyrics_autoscroll', 'jeem_adv_karaoke_words', 'jeem_lyrics_fullscreen_only',
+      'jeem_lyrics_warnings', 'jeem_adv_lyrics_warnings',
       'jeem_tr_enabled', 'jeem_tr_lang', 'jeem_tr_auto', 'jeem_lyrics_ease',
       'jeem_lyrics_speed', 'jeem_word_source', 'jeem_lyrics_word_style', 'jeem_lyrics_gradient_tightness',
     ],
@@ -85,6 +118,7 @@
   }
 
   function itemLabel(item) {
+    if (!item) return '';
     const el = item.querySelector('.setting-name, .setting-label, .setting-title');
     return norm(el ? el.textContent : '');
   }
@@ -100,6 +134,24 @@
   function findToggleInside(item) {
     if (!item) return null;
     return item.querySelector('input[type="checkbox"], button.toggle-switch, .toggle-switch, button[role="switch"], .m3-switch, .adv-toggle, .switch-btn, button[id^="btn-"], button[id^="toggle-"]');
+  }
+
+  function refreshSettingsI18n(scope) {
+    registerSettingsTranslations();
+    const curLang = localStorage.getItem('jeem_ui_lang') || 'en';
+    if (curLang === 'en') return;
+    if (typeof window.applyI18n === 'function') {
+      try { window.applyI18n(curLang); } catch (_) {}
+    }
+    if (window.__jeemI18n) {
+      try {
+        if (scope && typeof window.__jeemI18n.walk === 'function' && curLang === 'ru') {
+          window.__jeemI18n.walk(scope);
+        } else if (typeof window.__jeemI18n.sync === 'function') {
+          window.__jeemI18n.sync();
+        }
+      } catch (_) {}
+    }
   }
 
   function initSettingsUI() {
@@ -139,7 +191,7 @@
     };
 
     const byId = (id) => claim((p) => p.id === id);
-    const byCtrl = (ctrlId) => claim((p) => Boolean(p.el.querySelector('#' + CSS.escape(ctrlId))));
+    const byCtrl = (ctrlId) => claim((p) => Boolean(p.el && p.el.querySelector('#' + CSS.escape(ctrlId))));
     const byName = (exact) => {
       const target = norm(exact);
       return claim((p) => p.name === target);
@@ -181,7 +233,7 @@
         btn.className = 'settings-reset-sec-btn';
         btn.dataset.resetCat = resetCat;
         btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg><span data-i18n>Reset section</span>';
-        btn.addEventListener('click', () => resetSectionToDefaults(resetCat));
+        btn.addEventListener('click', () => resetSectionToDefaults(resetCat, btn));
         wrap.appendChild(btn);
       }
       return wrap;
@@ -248,6 +300,7 @@
 
     const genSys = makeGroup('Window & System', [
       byCtrl('btn-tray-on-close'),
+      byId('setting-mini-overlay'),
       byId('setting-keyboard-shortcuts'),
       byCtrl('btn-global-shortcuts'),
       byId('setting-win-media-keys'),
@@ -278,7 +331,9 @@
     secAppearance.dataset.cat = 'appearance';
     secAppearance.appendChild(makeSectionHeader('Appearance', 'appearance'));
 
-    JeemUI.appearance(secAppearance, SECTION_RESET_KEYS.appearance);
+    if (window.JeemUI && typeof window.JeemUI.appearance === 'function') {
+      window.JeemUI.appearance(secAppearance, SECTION_RESET_KEYS.appearance);
+    }
     const appPanes = makeSubtabs(secAppearance, [
       { id: 'theme', label: 'Theme' },
       { id: 'bg', label: 'Background & Banners' },
@@ -528,28 +583,49 @@
     bindDisclosure(crossfadeMaster, crossfadeDeps);
     bindDisclosure(trMaster, trDeps);
 
-    // Unified showCategory handler (with legacy alias resolution).
+    // Unified showCategory handler (with legacy alias resolution and custom-themes/plugins support).
     const showCategory = (rawCat) => {
       let cat = CAT_ALIASES[rawCat] || rawCat || 'general';
-      if (!pane.querySelector(`:scope > .settings-section[data-cat="${cat}"]`)) {
+      if (!pane.querySelector(`:scope > .settings-section[data-cat="${CSS.escape(cat)}"]`)) {
         cat = 'general';
       }
       pane.querySelectorAll('.setting-item.hidden').forEach((i) => i.classList.remove('hidden'));
       pane.querySelectorAll(':scope > .settings-section').forEach((s) => {
-        s.style.display = '';
-        s.classList.toggle('cat-hidden', s.dataset.cat !== cat);
+        const isTarget = s.dataset.cat === cat;
+        if (HIDDEN_BY_DEFAULT_CATS.has(s.dataset.cat)) {
+          s.hidden = !isTarget;
+          s.style.display = isTarget ? '' : 'none';
+        } else {
+          s.style.display = '';
+        }
+        s.classList.toggle('cat-hidden', !isTarget);
       });
       document.querySelectorAll('#settings-nav .settings-nav-btn').forEach((b) => {
         b.classList.toggle('active', b.dataset.cat === cat);
       });
       pane.scrollTop = 0;
-      try { localStorage.setItem('jeem_settings_cat', cat); } catch (_) {}
+      if (!HIDDEN_BY_DEFAULT_CATS.has(cat)) {
+        try { localStorage.setItem('jeem_settings_cat', cat); } catch (_) {}
+      }
 
-      const activeSec = pane.querySelector(`:scope > .settings-section[data-cat="${cat}"]`);
+      const activeSec = pane.querySelector(`:scope > .settings-section[data-cat="${CSS.escape(cat)}"]`);
       if (activeSec && typeof activeSec._selectSubtab === 'function') {
         const savedSub = localStorage.getItem('jeem_settings_sub_' + cat);
         if (savedSub && activeSec._subpanes && activeSec._subpanes[savedSub]) {
           activeSec._selectSubtab(savedSub);
+        }
+      }
+      if (cat === 'custom-themes') {
+        if (typeof window.renderThemeCards === 'function') window.renderThemeCards();
+      } else {
+        const ctl = document.getElementById('custom-themes-list');
+        if (ctl && ctl.innerHTML) ctl.innerHTML = '';
+      }
+      if (cat === 'plugins') {
+        if (typeof window.reloadPluginsList === 'function') {
+          window.reloadPluginsList();
+        } else {
+          document.getElementById('btn-plugins-reload')?.click();
         }
       }
       if (cat === 'account' && typeof window.syncLocalAccountUI === 'function') {
@@ -563,7 +639,7 @@
       syncDisclosures: () => disclosureBindings.forEach((fn) => fn()),
     };
 
-    // Enhance settings search so sub-tabs & progressive disclosure expand during search and restore on clear.
+    // Enhance settings search so sub-tabs, <details> & progressive disclosure expand during search and restore on clear.
     const searchInput = document.getElementById('settings-search-input');
     if (searchInput) {
       searchInput.addEventListener('input', () => {
@@ -573,8 +649,23 @@
           pane.querySelectorAll('.settings-subpane').forEach((sp) => { sp.classList.remove('subpane-hidden'); });
           pane.querySelectorAll('.setting-item.pd-collapsed').forEach((it) => { it.classList.remove('pd-collapsed'); });
           pane.querySelectorAll('.settings-group-label').forEach((lbl) => { lbl.style.display = 'none'; });
+          pane.querySelectorAll('details.settings-advanced-disclosure').forEach((det) => {
+            if (!('wasOpen' in det.dataset)) det.dataset.wasOpen = det.open ? '1' : '0';
+            det.open = true;
+          });
+          pane.querySelectorAll(':scope > .settings-section').forEach((s) => {
+            if (HIDDEN_BY_DEFAULT_CATS.has(s.dataset.cat) && s.hidden) {
+              s.style.display = 'none';
+            }
+          });
         } else {
           pane.querySelectorAll('.settings-subtabs, .settings-sec-header, .settings-group-label').forEach((el) => { el.style.display = ''; });
+          pane.querySelectorAll('details.settings-advanced-disclosure').forEach((det) => {
+            if ('wasOpen' in det.dataset) {
+              det.open = det.dataset.wasOpen === '1';
+              delete det.dataset.wasOpen;
+            }
+          });
           const activeBtn = document.querySelector('#settings-nav .settings-nav-btn.active');
           showCategory(activeBtn ? activeBtn.dataset.cat : 'general');
         }
@@ -584,12 +675,22 @@
     // Activate initial category (default to General instead of Advanced).
     const initialCat = localStorage.getItem('jeem_settings_cat') || 'general';
     showCategory(initialCat);
+
+    // Apply Russian/localized translations to all newly built headers, sub-tabs, and disclosures.
+    refreshSettingsI18n(view);
+    window.addEventListener('jeem:langchange', () => refreshSettingsI18n(view));
   }
 
-  async function resetSectionToDefaults(cat) {
+  let resetInProgress = false;
+  async function resetSectionToDefaults(cat, btnEl) {
+    if (resetInProgress) return;
     const keys = SECTION_RESET_KEYS[cat];
     if (!keys || !keys.length) return;
-    if (cat === 'appearance') JeemUI.beforeReset();
+    resetInProgress = true;
+    if (btnEl) btnEl.disabled = true;
+    if (cat === 'appearance' && window.JeemUI && typeof window.JeemUI.beforeReset === 'function') {
+      window.JeemUI.beforeReset();
+    }
     let defaults = {};
     try {
       const res = await fetch('defaults.json');
@@ -602,8 +703,22 @@
         localStorage.removeItem(k);
       }
     });
+    try {
+      if (typeof window.__jeemFlushStorageSync === 'function') {
+        window.__jeemFlushStorageSync();
+      } else if (
+        window.electronAPI &&
+        typeof window.electronAPI.storageSaveSync === 'function' &&
+        window.__JEEM_STORAGE_MAP__
+      ) {
+        window.electronAPI.storageSaveSync(window.__JEEM_STORAGE_MAP__);
+      }
+    } catch (_) {}
     if (typeof window.showToast === 'function') {
-      window.showToast('Section settings reset to defaults. Reloading...', 'success');
+      const msg = typeof window.t === 'function'
+        ? window.t('Section settings reset to defaults. Reloading...')
+        : 'Section settings reset to defaults. Reloading...';
+      window.showToast(msg, 'success');
     }
     setTimeout(() => location.reload(), 450);
   }

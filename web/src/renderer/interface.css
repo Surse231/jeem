@@ -2,8 +2,10 @@
 :root { --ui-radius:16px; --ui-row:54px; --ui-gap:16px; --ui-play:46px }
 body {
   --ui-base:var(--md-sys-color-background,#0d0d10);
+  --ui-base-solid:var(--md-sys-color-background-solid,#0d0d10);
   --ui-panel:var(--md-sys-color-surface-container,#16161b);
   --ui-text:var(--md-sys-color-on-surface);
+  --ui-text-solid:var(--md-sys-color-on-surface-solid,#e6e6e8);
   --ui-muted:var(--md-sys-color-on-surface-variant);
   --ui-accent:var(--md-sys-color-primary);
   --ui-hover:color-mix(in srgb,var(--ui-text) 8%,transparent);
@@ -11,6 +13,7 @@ body {
 }
 :root[data-ui-style=flow] body[data-theme=dark] {
   --ui-base:color-mix(in srgb,#0d0d10 68%,var(--md-sys-color-surface));
+  --ui-base-solid:color-mix(in srgb,#0d0d10 68%,var(--md-sys-color-surface-solid,#121214));
   --ui-panel:color-mix(in srgb,#16161b 74%,var(--md-sys-color-surface-container));
 }
 :root[data-ui-style=glass] { --ui-radius:22px; --ui-gap:18px }
@@ -18,8 +21,8 @@ body {
   --ui-panel:color-mix(in srgb,var(--md-sys-color-surface-container) 88%,var(--ui-glow));
 }
 :root[data-ui-style=minimal] { --ui-radius:7px; --ui-row:60px; --ui-gap:24px }
-:root[data-ui-style=minimal] body { --ui-base:#111113; --ui-panel:#19191b }
-:root[data-ui-style=minimal] body[data-theme=light] { --ui-base:#fff; --ui-panel:#f6f6f6 }
+:root[data-ui-style=minimal] body { --ui-base:#111113; --ui-base-solid:#111113; --ui-panel:#19191b }
+:root[data-ui-style=minimal] body:is([data-theme=light],.theme-light,.light,.light-theme) { --ui-base:#fff; --ui-base-solid:#fff; --ui-panel:#f6f6f6 }
 :root[data-ui-style=studio] { --ui-radius:6px; --ui-row:46px; --ui-gap:10px; --ui-play:40px }
 :root[data-ui-style=studio] body { --ui-panel:var(--md-sys-color-surface-container-low) }
 html[data-ui-style] body:not(.mini,.wave-view,.cover-bg-on,.mesh-on,.custom-bg-on) #main-content {
@@ -31,7 +34,7 @@ html[data-ui-style=glass] body:not(.mini,.wave-view,.cover-bg-on,.mesh-on,.custo
 html[data-ui-style] body:not(.mini,.wave-cover-on) :is(#playbar,#sidebar) { background-color:var(--ui-panel) }
 @supports (backdrop-filter:blur(12px)) {
   @media (prefers-reduced-transparency:no-preference) {
-    html[data-ui-style=glass] body:not(.perf,.mini,.wave-cover-on) :is(#playbar,#right-panel,.m3-dropdown-menu) {
+    html[data-ui-style=glass] body:not(.perf,.mini,.wave-cover-on) :is(#playbar,#right-panel,.m3-dropdown-menu,.jeem-ctx-menu) {
       background:color-mix(in srgb,var(--ui-panel) 83%,transparent)!important;
       box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-text) 10%,transparent);
       backdrop-filter:blur(16px);
@@ -44,7 +47,8 @@ html[data-ui-style] :is(button,[tabindex],select,input):focus-visible { outline:
 .ui-button:hover,.ui-selected,.ui-choice:hover,.ui-open:hover { background-color:color-mix(in srgb,var(--ui-accent) 17%,transparent)!important }
 .ui-button:disabled { opacity:.48; cursor:default }
 .ui-button.ui-primary,.ui-button.ui-primary:hover { color:var(--md-sys-color-on-primary); background:var(--ui-accent)!important }
-.ui-button option,.ui-dialog { background:var(--ui-panel); color:var(--ui-text) }
+.ui-button option { background:var(--md-sys-color-surface-container-solid,var(--ui-panel)); color:var(--md-sys-color-on-surface-solid,var(--ui-text)) }
+.ui-dialog { background:var(--ui-panel); color:var(--ui-text) }
 .ui-actions,.ui-library-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:12px 0 }
 .ui-cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px }
 .ui-appearance { container-type:inline-size; margin:12px 0 18px }
@@ -85,8 +89,10 @@ body:not(.mini) .top-nav .search-box { background:var(--ui-panel); height:44px; 
 #sidebar .nav-item.active .nav-indicator { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-accent) 40%,transparent) }
 body:not(.mini) #playbar :is(.control-btn,.btn-icon-pill) { min-width:40px; min-height:40px }
 body:not(.mini) #playbar :is(.play-pause-wrapper,#btn-play-pause) { width:var(--ui-play)!important; height:var(--ui-play)!important; flex-shrink:0 }
-body:not(.mini,.play-btn-nobg) #playbar #btn-play-pause { background:var(--ui-text)!important; color:var(--ui-base)!important; border-radius:50%!important; opacity:1!important }
-body:not(.mini,.play-btn-nobg) #playbar #btn-play-pause #play-icon { color:var(--ui-base)!important; fill:currentColor!important }
+body:not(.mini,.play-btn-nobg) #playbar #btn-play-pause { background:var(--ui-text-solid,var(--ui-text))!important; color:var(--ui-base-solid,var(--ui-base))!important; border-radius:50%!important; opacity:1!important }
+body:not(.mini,.play-btn-nobg) #playbar #btn-play-pause #play-icon { color:var(--ui-base-solid,var(--ui-base))!important; fill:currentColor!important; stroke:none!important }
+body.wave-view.wave-cover-on:not(.mini,.play-btn-nobg) #playbar #btn-play-pause { background:#fff!important; color:#121214!important }
+body.wave-view.wave-cover-on:not(.mini,.play-btn-nobg) #playbar #btn-play-pause #play-icon { color:#121214!important }
 body:not(.mini) #playbar :is(.control-btn,.btn-icon-pill).active { color:var(--ui-accent)!important }
 #playbar .time-label { font-variant-numeric:tabular-nums }
 #playbar .volume-slider-wrapper { bottom:calc(100% - 5px); background:var(--ui-panel) }
@@ -123,7 +129,7 @@ body.wave-view:not(.wave-rp-open) #right-panel:not(.hidden) { display:none!impor
 #ui-next .np-queue-row { padding:4px 0; min-height:46px; border-radius:8px }
 #ui-next .np-queue-art { width:36px; height:36px }
 #right-panel #rp-credits-card { margin:12px 0; padding:0; background:none; max-height:none; overflow:visible }
-@media (max-width:943px) {
+@media (max-width:979px) {
   body:not(.mini) #right-panel:not(.hidden) { position:absolute; right:8px; top:0; bottom:0; z-index:95; background:var(--ui-panel)!important; box-shadow:0 10px 35px #0005 }
   .app-layout { position:relative }
 }
@@ -152,7 +158,7 @@ body.wave-view:not(.wave-rp-open) #right-panel:not(.hidden) { display:none!impor
 .ui-dialog { border:0; padding:24px; width:min(390px,90vw); border-radius:18px; box-shadow:0 20px 80px #0006; overflow-wrap:anywhere }
 .ui-dialog::backdrop { background:#0008 }
 .ui-dialog :is(input,select) { width:100%; background:var(--ui-hover); color:inherit; border:0; padding:12px; border-radius:10px; margin-block:16px }
-.ui-dialog option { background:var(--ui-panel) }
+.ui-dialog option { background:var(--md-sys-color-surface-container-solid,var(--ui-panel)); color:var(--md-sys-color-on-surface-solid,var(--ui-text)) }
 .ui-dialog .ui-actions { margin-bottom:0 }
 .ui-dialog .ui-error { color:var(--md-sys-color-error) }
 
@@ -261,7 +267,7 @@ body.ui-small .top-nav .search-box-wrapper { width:calc(100% - 24px)!important }
 #right-panel.hidden { display:none!important }
 .ui-dialog { margin:auto }
 #view-favorites { overflow-x:clip }
-#view-favorites .ui-sticky { z-index:1000; top:-18px; max-width:100% }
+#view-favorites .ui-sticky { z-index:40; top:-18px; max-width:100% }
 #view-favorites .ui-sticky::before { inset:-14px 0 auto; height:60px }
 #view-favorites .ui-sticky button { position:relative }
 #right-panel .right-panel-header-actions:not(:has(*)) { display:none!important }

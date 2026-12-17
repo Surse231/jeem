@@ -1958,11 +1958,12 @@ dependencies = [
 
 [[package]]
 name = "jeem"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "flate2",
+ "futures-core",
  "getrandom 0.2.17",
  "md5",
  "reqwest",
@@ -4479,6 +4480,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

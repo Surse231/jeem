@@ -22,9 +22,14 @@ fn themes_dir(ctx: &Ctx) -> PathBuf {
 }
 
 fn safe_name(n: &str) -> bool {
-    n.to_lowercase().ends_with(".js")
-        && !n.contains("..")
-        && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-' || c == ' ')
+    if n.len() <= 3 || !n.to_ascii_lowercase().ends_with(".js") || n.contains("..") {
+        return false;
+    }
+    let stem = n[..n.len() - 3].trim();
+    !stem.is_empty()
+        && !crate::cache::is_windows_reserved_stem(stem)
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-' || c == ' ')
 }
 
 fn safe_id(id: &str) -> bool {
@@ -32,17 +37,23 @@ fn safe_id(id: &str) -> bool {
 }
 
 fn meta(code: &str, key: &str) -> String {
-    let Some(start) = code.find("/*") else { return String::new() };
-    let Some(len) = code[start..].find("*/") else { return String::new() };
-    let block = &code[start..start + len];
     let tag = format!("@{key}");
-    for line in block.lines() {
-        if let Some(i) = line.find(&tag) {
-            let rest = &line[i + tag.len()..];
-            if rest.starts_with([' ', '\t']) {
-                return rest.trim().trim_end_matches('*').trim().to_string();
+    let mut pos = 0;
+    while let Some(rel_start) = code[pos..].find("/*") {
+        let start = pos + rel_start;
+        let Some(len) = code[start..].find("*/") else {
+            break;
+        };
+        let block = &code[start..start + len];
+        for line in block.lines() {
+            if let Some(i) = line.find(&tag) {
+                let rest = &line[i + tag.len()..];
+                if rest.starts_with([' ', '\t']) {
+                    return rest.trim().trim_end_matches('*').trim().to_string();
+                }
             }
         }
+        pos = start + len + 2;
     }
     String::new()
 }
@@ -61,19 +72,25 @@ fn ensure_plugins(ctx: &Ctx) -> PathBuf {
     let d = plugins_dir(ctx);
     if !d.exists() {
         let _ = std::fs::create_dir_all(&d);
-        let _ = std::fs::write(d.join("example-hello.js"), EXAMPLE);
+        let _ = crate::atomic_write(&d.join("example-hello.js"), EXAMPLE.as_bytes());
     }
     d
 }
 
 fn write_enabled(ctx: &Ctx, enabled: Map<String, Value>) {
     let d = ensure_plugins(ctx);
-    let _ = std::fs::write(d.join("plugins.json"), json!({ "enabled": enabled }).to_string());
+    let _ = crate::atomic_write(
+        &d.join("plugins.json"),
+        json!({ "enabled": enabled }).to_string().as_bytes(),
+    );
 }
 
 pub fn plugins_list(ctx: &Ctx) -> Value {
+    let _lock = ctx.addons_lock.lock().unwrap();
     let d = ensure_plugins(ctx);
     let enabled = read_obj(&d.join("plugins.json"), "enabled");
+    let enabled_lower: std::collections::HashSet<String> =
+        enabled.keys().map(|k| k.to_ascii_lowercase()).collect();
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&d) {
         for e in rd.flatten() {
@@ -83,32 +100,39 @@ pub fn plugins_list(ctx: &Ctx) -> Value {
             }
             let Ok(code) = std::fs::read_to_string(e.path()) else { continue };
             let n = meta(&code, "name");
+            let stem = &name[..name.len() - 3];
             out.push(json!({
                 "file": name,
-                "name": if n.is_empty() { name.trim_end_matches(".js").to_string() } else { n },
+                "name": if n.is_empty() { stem.to_string() } else { n },
                 "author": meta(&code, "author"), "version": meta(&code, "version"),
                 "description": meta(&code, "description"),
-                "enabled": enabled.contains_key(&name), "code": code
+                "enabled": enabled_lower.contains(&name.to_ascii_lowercase()), "code": code
             }));
         }
     }
     Value::Array(out)
 }
 
-pub fn plugin_set_enabled(ctx: &Ctx, file: &str, on: bool) {
+fn plugin_set_enabled_unlocked(ctx: &Ctx, file: &str, on: bool) {
     if !safe_name(file) {
         return;
     }
     let mut s = read_obj(&ensure_plugins(ctx).join("plugins.json"), "enabled");
+    let low = file.to_ascii_lowercase();
+    s.retain(|k, _| k.to_ascii_lowercase() != low);
     if on {
         s.insert(file.to_string(), json!(true));
-    } else {
-        s.remove(file);
     }
     write_enabled(ctx, s);
 }
 
+pub fn plugin_set_enabled(ctx: &Ctx, file: &str, on: bool) {
+    let _lock = ctx.addons_lock.lock().unwrap();
+    plugin_set_enabled_unlocked(ctx, file, on);
+}
+
 pub fn plugins_disable_all(ctx: &Ctx) {
+    let _lock = ctx.addons_lock.lock().unwrap();
     write_enabled(ctx, Map::new());
 }
 
@@ -116,8 +140,9 @@ pub fn plugin_remove(ctx: &Ctx, file: &str) {
     if !safe_name(file) {
         return;
     }
+    let _lock = ctx.addons_lock.lock().unwrap();
     let _ = std::fs::remove_file(ensure_plugins(ctx).join(file));
-    plugin_set_enabled(ctx, file, false);
+    plugin_set_enabled_unlocked(ctx, file, false);
 }
 
 pub fn open_plugins_folder(ctx: &Ctx) {
@@ -138,14 +163,28 @@ async fn pick(ctx: &Arc<Ctx>, label: &'static str, ext: &'static str) -> Vec<Pat
 }
 
 pub async fn plugins_import(ctx: &Arc<Ctx>) -> Value {
+    let picked = pick(ctx, "JavaScript plugin", "js").await;
+    let _lock = ctx.addons_lock.lock().unwrap();
     let d = ensure_plugins(ctx);
     let mut added = 0;
-    for file in pick(ctx, "JavaScript plugin", "js").await {
+    for file in picked {
         let Some(name) = file.file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
         if !safe_name(&name) || std::fs::metadata(&file).map(|m| m.len() > PLUGIN_MAX).unwrap_or(true) {
             continue;
         }
-        if std::fs::copy(&file, d.join(&name)).is_ok() {
+        let dest = d.join(&name);
+        let same_file = std::fs::canonicalize(&file)
+            .ok()
+            .zip(std::fs::canonicalize(&dest).ok())
+            .is_some_and(|(a, b)| a == b);
+        let copied = if same_file {
+            true
+        } else {
+            std::fs::copy(&file, &dest).is_ok()
+        };
+        if copied {
+            // Never auto-enable newly imported or overwritten plugin files.
+            plugin_set_enabled_unlocked(ctx, &name, false);
             added += 1;
         }
     }
@@ -165,10 +204,14 @@ fn read_themes(ctx: &Ctx) -> Vec<Value> {
 fn write_themes(ctx: &Ctx, themes: &[Value]) {
     let d = themes_dir(ctx);
     let _ = std::fs::create_dir_all(&d);
-    let _ = std::fs::write(d.join("index.json"), json!({ "themes": themes }).to_string());
+    let _ = crate::atomic_write(
+        &d.join("index.json"),
+        json!({ "themes": themes }).to_string().as_bytes(),
+    );
 }
 
 pub fn themes_list(ctx: &Ctx) -> Value {
+    let _lock = ctx.addons_lock.lock().unwrap();
     let d = themes_dir(ctx);
     Value::Array(
         read_themes(ctx)
@@ -187,18 +230,20 @@ pub fn themes_list(ctx: &Ctx) -> Value {
 }
 
 pub async fn themes_import(ctx: &Arc<Ctx>) -> Value {
+    let picked = pick(ctx, "CSS theme", "css").await;
+    let _lock = ctx.addons_lock.lock().unwrap();
     let d = themes_dir(ctx);
     let _ = std::fs::create_dir_all(&d);
     let mut themes = read_themes(ctx);
     let mut added = Vec::new();
-    for (i, file) in pick(ctx, "CSS theme", "css").await.into_iter().enumerate() {
+    for (i, file) in picked.into_iter().enumerate() {
         if std::fs::metadata(&file).map(|m| m.len() > THEME_MAX).unwrap_or(true) {
             continue;
         }
         let Ok(css) = std::fs::read_to_string(&file) else { continue };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis());
         let id = format!("t{:x}{:03x}", now, i);
-        if std::fs::write(d.join(format!("{id}.css")), &css).is_err() {
+        if crate::atomic_write(&d.join(format!("{id}.css")), css.as_bytes()).is_err() {
             continue;
         }
         let n = meta(&css, "name");
@@ -217,6 +262,7 @@ pub fn theme_set_enabled(ctx: &Ctx, id: &str, on: bool) {
     if !safe_id(id) {
         return;
     }
+    let _lock = ctx.addons_lock.lock().unwrap();
     let themes: Vec<Value> = read_themes(ctx)
         .into_iter()
         .map(|mut t| {
@@ -230,6 +276,7 @@ pub fn theme_set_enabled(ctx: &Ctx, id: &str, on: bool) {
 }
 
 pub fn themes_disable_all(ctx: &Ctx) {
+    let _lock = ctx.addons_lock.lock().unwrap();
     let themes: Vec<Value> = read_themes(ctx).into_iter().map(|mut t| { t["enabled"] = json!(false); t }).collect();
     write_themes(ctx, &themes);
 }
@@ -238,6 +285,7 @@ pub fn theme_remove(ctx: &Ctx, id: &str) {
     if !safe_id(id) {
         return;
     }
+    let _lock = ctx.addons_lock.lock().unwrap();
     let _ = std::fs::remove_file(themes_dir(ctx).join(format!("{id}.css")));
     let rest: Vec<Value> = read_themes(ctx).into_iter().filter(|t| t.get("id").and_then(Value::as_str) != Some(id)).collect();
     write_themes(ctx, &rest);

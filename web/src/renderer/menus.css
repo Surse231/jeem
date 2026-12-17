@@ -34,6 +34,7 @@ body .modal-backdrop .settings-card.audio-menu-card {
 #view-settings .settings-layout #settings-nav .settings-nav-btn.active {
   background:var(--menu-tint)!important; color:var(--ui-accent)!important;
   box-shadow:inset 3px 0 0 var(--ui-accent)!important;
+  padding-inline-end:14px!important;
 }
 #view-settings .settings-layout #settings-nav .settings-nav-btn.active::after { display:none!important }
 #view-settings .settings-layout #settings-nav .settings-nav-btn.active svg { color:inherit!important }
@@ -201,16 +202,68 @@ body:has(.audio-menu-card.connected-editor:not(.connected-closing),#audio-settin
 
 /* Secondary menus */
 body :is(.jeem-ctx-menu,.m3-dropdown-menu)::before { display:none!important }
-body :is(.jeem-ctx-menu,.m3-dropdown-menu),body .ui-dialog,
+html:not([data-ui-style=glass]) body :is(.jeem-ctx-menu,.m3-dropdown-menu),
+html[data-ui-style=glass] body.perf :is(.jeem-ctx-menu,.m3-dropdown-menu),
+body .ui-dialog,
 body .modal-backdrop :is(.dialog-card,.modal-card) {
-  background:var(--menu-bg)!important; color:var(--ui-text);
+  background:var(--menu-bg)!important;
+}
+html[data-ui-style] body :is(.jeem-ctx-menu,.m3-dropdown-menu),
+html body :is(.jeem-ctx-menu,.m3-dropdown-menu),body .ui-dialog,
+body .modal-backdrop :is(.dialog-card,.modal-card) {
+  color:var(--ui-text);
   border:1px solid var(--menu-line)!important; border-radius:var(--menu-radius)!important;
   box-shadow:0 16px 44px #0003,0 2px 6px #0002!important;
+}
+html:not([data-ui-style=glass]) body :is(.jeem-ctx-menu,.m3-dropdown-menu) {
+  backdrop-filter:none!important; -webkit-backdrop-filter:none!important;
 }
 body :is(.jeem-ctx-menu,.m3-dropdown-menu) :is(.jeem-ctx-item,.m3-dropdown-option) {
   border-radius:8px!important; line-height:1.3; padding:10px 12px!important;
 }
 body :is(.jeem-ctx-menu,.m3-dropdown-menu) :is(.jeem-ctx-item,.m3-dropdown-option)::after { inset:0 }
-body .m3-dropdown-menu .m3-dropdown-option.selected { color:var(--ui-accent); box-shadow:inset 3px 0 var(--ui-accent) }
+body .m3-dropdown-menu .m3-dropdown-option.selected,
+body .m3-dropdown-menu .m3-dropdown-option.selected:is(:hover,:focus-visible) {
+  color:color-mix(in srgb,var(--ui-accent) 76%,var(--ui-text))!important;
+  background:color-mix(in srgb,var(--ui-accent) 16%,transparent)!important;
+  box-shadow:inset 3px 0 var(--ui-accent);
+  font-weight:600;
+}
+body.rtl-ui .m3-dropdown-menu .m3-dropdown-option.selected,
+body.rtl-ui .m3-dropdown-menu .m3-dropdown-option.selected:is(:hover,:focus-visible) {
+  box-shadow:inset -3px 0 var(--ui-accent);
+}
+html body #view-wave .wave-settings .m3-dropdown-menu {
+  background:#18181e!important;
+  border-color:rgba(255,255,255,.12)!important;
+}
+html body :is(.tv-karaoke .tvk-panel .m3-dropdown-menu,#tvk-font-menu) {
+  background:#26262b!important;
+  border-color:rgba(255,255,255,.1)!important;
+}
+body :is(#view-wave .wave-settings,.tv-karaoke .tvk-panel) .m3-dropdown-menu .m3-dropdown-option:is(.selected,.selected:hover,.selected:focus-visible),
+body #tvk-font-menu .m3-dropdown-option:is(.selected,.selected:hover,.selected:focus-visible) {
+  color:color-mix(in srgb,var(--ui-accent) 72%,#fff)!important;
+  background:color-mix(in srgb,var(--ui-accent) 20%,rgba(255,255,255,.06))!important;
+  box-shadow:inset 3px 0 color-mix(in srgb,var(--ui-accent) 76%,#fff);
+}
+body:is([data-theme=light],.theme-light,.light,.light-theme) :is(#view-wave .wave-settings,.tv-karaoke .tvk-panel) .m3-dropdown-menu .m3-dropdown-option:is(.selected,.selected:hover,.selected:focus-visible),
+body:is([data-theme=light],.theme-light,.light,.light-theme) #tvk-font-menu .m3-dropdown-option:is(.selected,.selected:hover,.selected:focus-visible) {
+  color:#fff!important;
+  background:rgba(255,255,255,.16)!important;
+  box-shadow:inset 3px 0 #fff;
+}
+body.rtl-ui :is(#view-wave .wave-settings,.tv-karaoke .tvk-panel) .m3-dropdown-menu .m3-dropdown-option.selected,
+body.rtl-ui #tvk-font-menu .m3-dropdown-option.selected {
+  box-shadow:inset -3px 0 color-mix(in srgb,var(--ui-accent) 76%,#fff);
+}
+body.rtl-ui:is([data-theme=light],.theme-light,.light,.light-theme) :is(#view-wave .wave-settings,.tv-karaoke .tvk-panel) .m3-dropdown-menu .m3-dropdown-option.selected,
+body.rtl-ui:is([data-theme=light],.theme-light,.light,.light-theme) #tvk-font-menu .m3-dropdown-option.selected {
+  box-shadow:inset -3px 0 #fff;
+}
 body :is(.jeem-ctx-menu,.m3-dropdown-menu) .danger { color:var(--md-sys-color-error) }
 body :is(#view-settings,.audio-menu-card,.jeem-ctx-menu,.m3-dropdown-menu) button:focus-visible { outline:2px solid var(--ui-accent)!important; outline-offset:-2px!important }
+@media (max-width:960px),(max-height:620px) {
+  #view-settings .settings-layout #settings-nav { flex:0 0 clamp(176px,22vw,208px)!important; padding:12px 8px!important }
+  #view-settings .settings-layout .settings-pane { padding:18px 20px 32px!important }
+}

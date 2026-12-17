@@ -1,13 +1,32 @@
 // Local music: file pickers, tag/cover extraction through ffmpeg, and serving files to the page.
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
+use axum::body::Bytes;
+use futures_core::Stream;
 use serde_json::{Value, json};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{Ctx, tools, ytm};
 
 const AUDIO_EXTS: [&str; 8] = ["mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma"];
+const MAX_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
+const STREAM_CHUNK: usize = 64 * 1024;
+const MAX_FOLDER_SCAN_FILES: usize = 5_000;
+const MAX_OPEN_TEXT_BYTES: u64 = 32 * 1024 * 1024;
+
+struct MpscBodyStream(tokio::sync::mpsc::Receiver<Result<Bytes, std::io::Error>>);
+
+impl Stream for MpscBodyStream {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
 
 pub fn load_allowed_files(data_dir: &Path) -> std::collections::HashMap<String, PathBuf> {
     std::fs::read_to_string(data_dir.join("allowed-files.json"))
@@ -21,13 +40,55 @@ fn save_allowed_files(ctx: &Ctx, map: &std::collections::HashMap<String, PathBuf
     let ser: std::collections::HashMap<&String, std::borrow::Cow<'_, str>> =
         map.iter().map(|(k, v)| (k, v.to_string_lossy())).collect();
     if let Ok(text) = serde_json::to_string(&ser) {
-        let _ = std::fs::write(ctx.data_dir.join("allowed-files.json"), text);
+        let _ = crate::atomic_write(&ctx.data_dir.join("allowed-files.json"), text.as_bytes());
     }
+}
+
+fn is_unc_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.starts_with(r"\\?\UNC\") || (s.starts_with(r"\\") && !s.starts_with(r"\\?\"))
+}
+
+fn strip_verbatim_prefix(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
+/// Filters `paths` for `rescanLocalMetadata` so only user-authorized files in `ctx.allowed_files`
+/// or files inside `data_dir/library` or `download_dir` can be scanned (blocking arbitrary FS reads & SMB UNC coercion).
+pub fn filter_authorized_paths(ctx: &Ctx, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let allowed_raw: Vec<PathBuf> = ctx.allowed_files.lock().unwrap().values().cloned().collect();
+    let allowed_set: HashSet<PathBuf> = allowed_raw.iter().cloned().collect();
+    let lib_root = std::fs::canonicalize(ctx.data_dir.join("library")).ok();
+    let dl_root = std::fs::canonicalize(crate::download_dir(ctx)).ok();
+
+    let mut out = Vec::new();
+    for p in paths {
+        if is_unc_path(&p) {
+            if allowed_set.contains(&p) {
+                out.push(p);
+            }
+            continue;
+        }
+        let Ok(canon) = std::fs::canonicalize(&p) else {
+            continue;
+        };
+        if is_unc_path(&canon) && !allowed_set.contains(&canon) {
+            continue;
+        }
+        let in_allowed = allowed_set.contains(&canon) || allowed_set.contains(&p);
+        let in_lib = lib_root.as_ref().is_some_and(|root| canon.starts_with(root));
+        let in_dl = dl_root.as_ref().is_some_and(|root| canon.starts_with(root));
+        if in_allowed || in_lib || in_dl {
+            out.push(canon);
+        }
+    }
+    out
 }
 
 pub fn register_file(ctx: &Ctx, path: &Path) -> String {
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let id = hash_hex(&canon.to_string_lossy());
+    let id = hash_hex(&strip_verbatim_prefix(&canon));
     let mut guard = ctx.allowed_files.lock().unwrap();
     let changed = guard.get(&id) != Some(&canon);
     if changed {
@@ -54,19 +115,16 @@ pub fn file_url(ctx: &Ctx, path: &Path) -> String {
 }
 
 fn hash_hex(s: &str) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    s.hash(&mut h);
-    format!("{:016x}", h.finish())
+    crate::sha256_hex16(s)
 }
 
 fn tag(stderr: &str, key: &str) -> String {
     for line in stderr.lines() {
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix(key) {
-            if let Some(v) = rest.trim_start().strip_prefix(':') {
-                return v.trim().to_string();
-            }
+        if let Some(rest) = t.strip_prefix(key)
+            && let Some(v) = rest.trim_start().strip_prefix(':')
+        {
+            return v.trim().to_string();
         }
     }
     String::new()
@@ -88,23 +146,25 @@ fn metadata(ctx: &Arc<Ctx>, path: &Path) -> Option<Value> {
     if !path.is_file() || !is_audio_file(path) {
         return None;
     }
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let display_path = strip_verbatim_prefix(&canon);
     let covers = ctx.data_dir.join("local-covers");
     let _ = std::fs::create_dir_all(&covers);
-    let hash = hash_hex(&path.to_string_lossy());
+    let hash = hash_hex(&display_path);
     let cover = covers.join(format!("{hash}.jpg"));
 
     let mut cmd = tools::command(tools::tool_path(ctx, "ffmpeg"));
-    cmd.args(["-hide_banner", "-i"]).arg(path);
+    cmd.args(["-hide_banner", "-i"]).arg(&canon);
     let info = tools::run_cmd_stderr_any(cmd, std::time::Duration::from_secs(12))?;
 
     if !cover.exists() && info.contains("Video:") {
         let mut c = tools::command(tools::tool_path(ctx, "ffmpeg"));
-        c.args(["-y", "-v", "error", "-i"]).arg(path).args(["-an", "-frames:v", "1", "-vcodec", "mjpeg"]).arg(&cover);
+        c.args(["-y", "-v", "error", "-i"]).arg(&canon).args(["-an", "-frames:v", "1", "-vcodec", "mjpeg"]).arg(&cover);
         let _ = tools::run_cmd_timeout(c, std::time::Duration::from_secs(12));
     }
     let mut title = tag(&info, "title");
     if title.is_empty() {
-        title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        title = canon.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     }
     let artist = tag(&info, "artist");
     let cover_url = if cover.exists() { file_url(ctx, &cover) } else { String::new() };
@@ -115,8 +175,8 @@ fn metadata(ctx: &Arc<Ctx>, path: &Path) -> Option<Value> {
         "album": tag(&info, "album"),
         "trackNumber": tag(&info, "track").split('/').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0),
         "duration": parse_duration(&info).round(),
-        "path": path.to_string_lossy(),
-        "url": file_url(ctx, path),
+        "path": display_path,
+        "url": file_url(ctx, &canon),
         "thumbnail": cover_url, "cover": cover_url,
         "platform": "local"
     }))
@@ -173,18 +233,24 @@ pub async fn pick_files(ctx: &Arc<Ctx>) -> Value {
 }
 
 fn walk(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    if out.len() >= MAX_FOLDER_SCAN_FILES {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
+        if out.len() >= MAX_FOLDER_SCAN_FILES {
+            break;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
         let p = entry.path();
-        if p.is_dir() {
+        if ft.is_dir() {
             if depth < 8 {
                 walk(&p, depth + 1, out);
             }
-        } else if p
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| AUDIO_EXTS.contains(&e.to_lowercase().as_str()))
-        {
+        } else if ft.is_file() && is_audio_file(&p) {
             out.push(p);
         }
     }
@@ -240,8 +306,11 @@ pub async fn serve_file(
 ) -> axum::response::Response {
     use axum::body::Body;
     let fail = |code: u16| axum::response::Response::builder().status(code).body(Body::empty()).unwrap();
-    let token_ok = q.get("t").map(String::as_str) == Some(ctx.token.as_str())
-        || crate::server::has_session_cookie(ctx, headers);
+    let token_ok = crate::server::has_header_token_map(ctx, headers)
+        || crate::server::has_session_cookie(ctx, headers)
+        || q.get("t").is_some_and(|t| {
+            crate::server::token_eq(t, &ctx.token) || crate::server::token_eq(t, &ctx.media_token)
+        });
     if !token_ok {
         return fail(403);
     }
@@ -258,7 +327,65 @@ pub async fn serve_file(
     serve_trusted_file(path, headers, is_head).await
 }
 
-// Serves a backend-resolved file path (cache, imported library, or registered local file) with Range support.
+enum RangeOutcome {
+    Full(u64),
+    Partial { start: u64, end: u64 },
+    Invalid(u64),
+}
+
+fn parse_byte_range(raw: Option<&str>, total: u64) -> RangeOutcome {
+    let Some(raw) = raw else {
+        return RangeOutcome::Full(total);
+    };
+    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
+        return RangeOutcome::Full(total);
+    };
+    if spec.contains(',') {
+        // Multi-range requests fall back to 200 OK full stream per RFC 9110.
+        return RangeOutcome::Full(total);
+    }
+    if total == 0 {
+        return RangeOutcome::Invalid(0);
+    }
+    let Some((s_str, e_str)) = spec.split_once('-') else {
+        return RangeOutcome::Invalid(total);
+    };
+    let (s_str, e_str) = (s_str.trim(), e_str.trim());
+    if s_str.is_empty() {
+        let Ok(suffix) = e_str.parse::<u64>() else {
+            return RangeOutcome::Invalid(total);
+        };
+        if suffix == 0 {
+            return RangeOutcome::Invalid(total);
+        }
+        let start = total.saturating_sub(suffix);
+        let end = (total - 1).min(start.saturating_add(MAX_RANGE_CHUNK - 1));
+        RangeOutcome::Partial { start, end }
+    } else {
+        let Ok(start) = s_str.parse::<u64>() else {
+            return RangeOutcome::Invalid(total);
+        };
+        if start >= total {
+            return RangeOutcome::Invalid(total);
+        }
+        let max_end = start.saturating_add(MAX_RANGE_CHUNK - 1).min(total - 1);
+        let end = if e_str.is_empty() {
+            max_end
+        } else {
+            match e_str.parse::<u64>() {
+                Ok(e) if e < start => return RangeOutcome::Invalid(total),
+                Ok(e) => e.min(max_end),
+                // Overly large integer above u64::MAX clamps to file end per RFC 9110
+                Err(_) if e_str.chars().all(|c| c.is_ascii_digit()) => max_end,
+                Err(_) => return RangeOutcome::Invalid(total),
+            }
+        };
+        RangeOutcome::Partial { start, end }
+    }
+}
+
+// Serves a backend-resolved file path (cache, imported library, or registered local file) with Range support
+// and chunked streaming for large un-ranged requests (avoiding multi-GB RAM allocations).
 pub async fn serve_trusted_file(
     path: PathBuf,
     headers: &axum::http::HeaderMap,
@@ -268,77 +395,95 @@ pub async fn serve_trusted_file(
     use axum::http::header;
     let fail = |code: u16| axum::response::Response::builder().status(code).body(Body::empty()).unwrap();
     let range = headers.get(header::RANGE).and_then(|h| h.to_str().ok()).map(String::from);
-    let ranged = range.is_some();
-    let path2 = path.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || -> Option<Result<(Vec<u8>, u64, u64, u64), u64>> {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut f = std::fs::File::open(&path2).ok()?;
-        let total = f.metadata().ok()?.len();
-        if is_head {
-            return Some(Ok((Vec::new(), 0, total.saturating_sub(1), total)));
-        }
-        if total == 0 {
-            return if ranged { Some(Err(0)) } else { Some(Ok((Vec::new(), 0, 0, 0))) };
-        }
-        let (start, end) = match range {
-            Some(r) => {
-                let spec = r.trim().trim_start_matches("bytes=");
-                let mut it = spec.splitn(2, '-');
-                let s_str = it.next().unwrap_or("").trim();
-                let e_str = it.next().unwrap_or("").trim();
-                let (s, e) = if s_str.is_empty() {
-                    let suffix = e_str.parse::<u64>().ok().filter(|&n| n > 0)?;
-                    (total.saturating_sub(suffix), total - 1)
-                } else {
-                    let s = s_str.parse::<u64>().ok()?;
-                    let e = if e_str.is_empty() {
-                        s.saturating_add(2 * 1024 * 1024 - 1).min(total - 1)
-                    } else {
-                        e_str.parse::<u64>().ok()?.min(total - 1).min(s.saturating_add(2 * 1024 * 1024 - 1))
-                    };
-                    (s, e)
-                };
-                if s >= total || e < s {
-                    return Some(Err(total));
-                }
-                (s, e)
-            }
-            None => (0, total - 1),
-        };
-        f.seek(SeekFrom::Start(start)).ok()?;
-        let len = usize::try_from(end - start + 1).ok()?;
-        let mut buf = vec![0u8; len];
-        f.read_exact(&mut buf).ok()?;
-        Some(Ok((buf, start, end, total)))
-    })
-    .await
-    .ok()
-    .flatten();
-    let Some(res) = result else { return fail(404) };
-    let (buf, start, end, total) = match res {
-        Ok(t) => t,
-        Err(total) => {
+    let path_meta = path.clone();
+    let total_opt = tauri::async_runtime::spawn_blocking(move || std::fs::metadata(&path_meta).ok().map(|m| m.len()))
+        .await
+        .ok()
+        .flatten();
+    let Some(total) = total_opt else {
+        return fail(404);
+    };
+
+    let (start, end, is_partial) = match parse_byte_range(range.as_deref(), total) {
+        RangeOutcome::Invalid(tot) => {
             return axum::response::Response::builder()
                 .status(416)
-                .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                .header(header::CONTENT_RANGE, format!("bytes */{tot}"))
                 .body(Body::empty())
                 .unwrap();
         }
+        RangeOutcome::Full(tot) => (0, tot.saturating_sub(1), false),
+        RangeOutcome::Partial { start, end } => (start, end, true),
     };
+
+    let content_len = if total == 0 { 0 } else { end - start + 1 };
     let mut b = axum::response::Response::builder()
-        .status(if ranged && !is_head { 206 } else { 200 })
+        .status(if is_partial && !is_head { 206 } else { 200 })
         .header(header::CONTENT_TYPE, mime_for(&path))
-        .header("Accept-Ranges", "bytes");
-    if is_head {
-        b = b.header(header::CONTENT_LENGTH, total.to_string());
-    } else if ranged {
-        b = b
-            .header(header::CONTENT_LENGTH, buf.len().to_string())
-            .header("Content-Range", format!("bytes {start}-{end}/{total}"));
-    } else {
-        b = b.header(header::CONTENT_LENGTH, buf.len().to_string());
+        .header("Accept-Ranges", "bytes")
+        .header(header::CONTENT_LENGTH, content_len.to_string());
+    if is_partial && !is_head {
+        b = b.header("Content-Range", format!("bytes {start}-{end}/{total}"));
     }
-    b.body(Body::from(buf)).unwrap()
+
+    if is_head || content_len == 0 {
+        return b.body(Body::empty()).unwrap();
+    }
+
+    if content_len <= MAX_RANGE_CHUNK {
+        let path2 = path.clone();
+        let small = tauri::async_runtime::spawn_blocking(move || -> Option<Vec<u8>> {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut f = std::fs::File::open(&path2).ok()?;
+            f.seek(SeekFrom::Start(start)).ok()?;
+            let mut buf = vec![0u8; content_len as usize];
+            f.read_exact(&mut buf).ok()?;
+            Some(buf)
+        })
+        .await
+        .ok()
+        .flatten();
+        return match small {
+            Some(buf) => b.body(Body::from(buf)).unwrap(),
+            None => fail(404),
+        };
+    }
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    let path_stream = path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = match std::fs::File::open(&path_stream) {
+            Ok(file) => file,
+            Err(e) => {
+                let _ = tx.blocking_send(Err(e));
+                return;
+            }
+        };
+        if let Err(e) = f.seek(SeekFrom::Start(start)) {
+            let _ = tx.blocking_send(Err(e));
+            return;
+        }
+        let mut rem = content_len;
+        let mut chunk = vec![0u8; STREAM_CHUNK];
+        while rem > 0 {
+            let to_read = (rem as usize).min(STREAM_CHUNK);
+            match f.read(&mut chunk[..to_read]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    rem -= n as u64;
+                    if tx.blocking_send(Ok(Bytes::copy_from_slice(&chunk[..n]))).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.blocking_send(Err(e));
+                    break;
+                }
+            }
+        }
+    });
+    b.body(Body::from_stream(MpscBodyStream(rx))).unwrap()
 }
 
 // Picks an image or video (for custom backgrounds) and returns a URL the page can load.
@@ -378,6 +523,18 @@ pub async fn open_text(ctx: &Arc<Ctx>, label: &'static str, ext: &'static str) -
         .ok()
         .flatten()
         .and_then(|p| p.into_path().ok())?;
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = tauri::async_runtime::spawn_blocking({
+        let path = path.clone();
+        move || -> Option<String> {
+            let meta = std::fs::metadata(&path).ok()?;
+            if meta.len() > MAX_OPEN_TEXT_BYTES {
+                return None;
+            }
+            std::fs::read_to_string(&path).ok()
+        }
+    })
+    .await
+    .ok()
+    .flatten()?;
     Some((path, text))
 }

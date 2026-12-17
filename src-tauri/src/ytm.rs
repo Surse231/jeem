@@ -10,6 +10,7 @@ pub const UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const YTM_SONGS_PARAMS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
 const STREAM_TTL: Duration = Duration::from_secs(3 * 3600);
+const SHORT_STREAM_TTL: Duration = Duration::from_secs(20 * 60);
 const SEARCH_TTL: Duration = Duration::from_secs(300);
 
 fn text(v: Option<&Value>) -> &str {
@@ -118,11 +119,11 @@ pub fn parse_ytm_songs(root: &Value) -> Vec<Value> {
                 .and_then(|t| t.last())
                 .map(|t| text(t.get("url")).to_string())
                 .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"));
-            if let Some(i) = thumb.rfind("=w") {
-                if thumb[i + 2..].starts_with(|c: char| c.is_ascii_digit()) {
-                    thumb.truncate(i);
-                    thumb.push_str("=w544-h544");
-                }
+            if let Some(i) = thumb.rfind("=w")
+                && thumb[i + 2..].starts_with(|c: char| c.is_ascii_digit())
+            {
+                thumb.truncate(i);
+                thumb.push_str("=w544-h544");
             }
             let explicit = r
                 .get("badges")
@@ -318,28 +319,76 @@ async fn search_pool(ctx: &Arc<Ctx>, platform: &str, q: &str) -> Vec<Value> {
 
 fn insert_search_cache(ctx: &Ctx, key: String, val: Vec<Value>) {
     let mut cache = ctx.search_cache.lock().unwrap();
-    if cache.len() >= 256 {
-        cache.retain(|_, (t, _)| t.elapsed() < SEARCH_TTL);
-        if cache.len() >= 256 {
-            if let Some(oldest) = cache.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) {
-                cache.remove(&oldest);
-            }
+    if cache.len() >= 512 {
+        cache.retain(|_, (t, _)| t.elapsed() < Duration::from_secs(3600));
+        if cache.len() >= 512
+            && let Some(oldest) = cache.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest);
         }
     }
     cache.insert(key, (Instant::now(), val));
 }
 
-fn insert_stream_cache(ctx: &Ctx, key: String, val: String) {
-    let mut cache = ctx.stream_cache.lock().unwrap();
-    if cache.len() >= 1024 {
-        cache.retain(|_, (t, _)| t.elapsed() < STREAM_TTL);
-        if cache.len() >= 1024 {
-            if let Some(oldest) = cache.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) {
-                cache.remove(&oldest);
+fn parse_url_expire_unix(direct_url: &str) -> Option<u64> {
+    let parsed = reqwest::Url::parse(direct_url).ok()?;
+    for (k, v) in parsed.query_pairs() {
+        if (k.eq_ignore_ascii_case("expire") || k.eq_ignore_ascii_case("expires") || k.eq_ignore_ascii_case("exp"))
+            && let Ok(ts) = v.trim().parse::<u64>()
+            && ts > 1_000_000_000
+        {
+            return Some(ts);
+        }
+    }
+    if let Some(segs) = parsed.path_segments() {
+        let vec: Vec<&str> = segs.collect();
+        for pair in vec.windows(2) {
+            if (pair[0].eq_ignore_ascii_case("expire") || pair[0].eq_ignore_ascii_case("expires"))
+                && let Ok(ts) = pair[1].parse::<u64>()
+                && ts > 1_000_000_000
+            {
+                return Some(ts);
             }
         }
     }
-    cache.insert(key, (Instant::now(), val));
+    None
+}
+
+fn stream_ttl_for_url(page_url: &str, direct_url: &str, now_unix: u64) -> Duration {
+    let is_short_media = direct_url.contains(".m3u8")
+        || direct_url.contains("sndcdn.com")
+        || page_url.contains("soundcloud.com");
+    let cap = if is_short_media { SHORT_STREAM_TTL } else { STREAM_TTL };
+    if let Some(exp) = parse_url_expire_unix(direct_url) {
+        let safe_rem = exp.saturating_sub(now_unix).saturating_sub(60);
+        return Duration::from_secs(safe_rem).min(cap);
+    }
+    cap
+}
+
+fn insert_stream_cache_with_ttl(ctx: &Ctx, key: String, val: String, ttl: Duration) {
+    if ttl.is_zero() {
+        return;
+    }
+    let now = Instant::now();
+    let mut cache = ctx.stream_cache.lock().unwrap();
+    if cache.len() >= 1024 {
+        cache.retain(|_, (exp, _)| now < *exp);
+        if cache.len() >= 1024
+            && let Some(oldest) = cache.iter().min_by_key(|(_, (exp, _))| *exp).map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(key, (now + ttl, val));
+}
+
+fn insert_resolved_stream_cache(ctx: &Ctx, page_url: String, direct_url: String) {
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let ttl = stream_ttl_for_url(&page_url, &direct_url, now_unix);
+    insert_stream_cache_with_ttl(ctx, page_url, direct_url, ttl);
 }
 
 fn strip_case_insensitive_prefix<'a>(s: &'a str, prefix_lower: &str) -> Option<&'a str> {
@@ -397,16 +446,26 @@ fn episode(e: &Value, show_title: &str) -> Option<Value> {
     if !valid_video_id(id) {
         return None;
     }
-    let author = ["uploader", "channel"].iter().map(|k| text(e.get(*k))).find(|s| !s.is_empty()).unwrap_or(show_title);
+    let author = ["uploader", "channel"]
+        .iter()
+        .map(|k| text(e.get(*k)))
+        .find(|s| !s.is_empty())
+        .unwrap_or(show_title);
     let mut thumb = best_thumb(e);
     if thumb.is_empty() {
         thumb = format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg");
     }
     Some(json!({
-        "id": id, "title": text(e.get("title")), "artist": author, "album": show_title,
+        "id": id,
+        "title": crate::extras::html_unescape(text(e.get("title"))),
+        "artist": crate::extras::html_unescape(author),
+        "album": crate::extras::html_unescape(show_title),
         "duration": e.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
-        "thumbnail": thumb, "url": format!("https://www.youtube.com/watch?v={id}"),
-        "platform": "youtube", "isExplicit": false, "isPodcast": true
+        "thumbnail": thumb,
+        "url": format!("https://www.youtube.com/watch?v={id}"),
+        "platform": "youtube",
+        "isExplicit": false,
+        "isPodcast": true
     }))
 }
 
@@ -432,8 +491,9 @@ pub async fn podcast_shows(ctx: &Arc<Ctx>, query: &str, n: usize) -> Vec<Value> 
                         return None;
                     }
                     Some(json!({
-                        "id": id, "title": text(e.get("title")),
-                        "author": author_of(e),
+                        "id": id,
+                        "title": crate::extras::html_unescape(text(e.get("title"))),
+                        "author": crate::extras::html_unescape(&author_of(e)),
                         "thumbnail": best_thumb(e),
                         "url": format!("https://www.youtube.com/playlist?list={id}")
                     }))
@@ -442,7 +502,7 @@ pub async fn podcast_shows(ctx: &Arc<Ctx>, query: &str, n: usize) -> Vec<Value> 
         })
         .unwrap_or_default();
     if !shows.is_empty() {
-        ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), shows.clone()));
+        insert_search_cache(ctx, key, shows.clone());
     }
     shows
 }
@@ -455,7 +515,7 @@ pub async fn podcast_show(ctx: &Arc<Ctx>, id: &str, n: usize) -> Value {
     let Some(json) = yt_flat_json(ctx, vec!["--playlist-end".into(), n.to_string()], url).await else {
         return json!({ "success": false, "error": "could not load the show" });
     };
-    let title = text(json.get("title")).to_string();
+    let title = crate::extras::html_unescape(text(json.get("title")));
     let episodes: Vec<Value> = json
         .get("entries")
         .and_then(Value::as_array)
@@ -468,9 +528,11 @@ pub async fn podcast_show(ctx: &Arc<Ctx>, id: &str, n: usize) -> Value {
     json!({
         "success": true,
         "show": {
-            "id": id, "title": title,
-            "author": author_of(&json),
-            "thumbnail": thumb, "count": json.get("playlist_count").and_then(Value::as_u64).unwrap_or(episodes.len() as u64),
+            "id": id,
+            "title": title,
+            "author": crate::extras::html_unescape(&author_of(&json)),
+            "thumbnail": thumb,
+            "count": json.get("playlist_count").and_then(Value::as_u64).unwrap_or(episodes.len() as u64),
             "url": format!("https://www.youtube.com/playlist?list={id}")
         },
         "episodes": episodes
@@ -496,7 +558,7 @@ pub async fn podcast_episode_search(ctx: &Arc<Ctx>, query: &str) -> Vec<Value> {
         })
         .collect();
     if !eps.is_empty() {
-        ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), eps.clone()));
+        insert_search_cache(ctx, key, eps.clone());
     }
     eps
 }
@@ -590,13 +652,14 @@ fn is_broadcast_upload(title: &str, artist: &str) -> bool {
     if title_junk.iter().any(|j| t.contains(j)) {
         return true;
     }
+    let a_words: Vec<&str> = a.split(|ch: char| !ch.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     CHANNELS.iter().any(|c| {
-        if c.len() <= 3 {
-            a.split(|ch: char| !ch.is_alphanumeric()).any(|w| w == *c)
-        } else {
+        if c.contains(' ') {
             a.contains(c)
+        } else {
+            a_words.contains(c)
         }
-    }) || title.contains('#') || t.contains(" | ") || t.contains("full episode") || t.contains("reaction")
+    }) || t.contains(" | ") || t.contains("full episode") || t.contains("reaction")
 }
 
 const CHART_TTL: Duration = Duration::from_secs(3600);
@@ -614,13 +677,12 @@ pub async fn yt_chart_fresh(ctx: &Ctx, country: &str, force: bool) -> (String, V
     let code: String = country.trim().to_uppercase().chars().filter(|c| c.is_ascii_alphabetic()).take(2).collect();
     let code = if code.len() == 2 { code } else { "ZZ".to_string() };
     let key = format!("chart:{code}");
-    if !force {
-        if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key) {
-            if t.elapsed() < CHART_TTL {
-                let name = v.first().map(|f| text(f.get("chartName")).to_string()).unwrap_or_default();
-                return (name, v.clone());
-            }
-        }
+    if !force
+        && let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key)
+        && t.elapsed() < CHART_TTL
+    {
+        let name = v.first().map(|f| text(f.get("chartName")).to_string()).unwrap_or_default();
+        return (name, v.clone());
     }
     let browse = |body: Value| async move {
         ctx.client
@@ -687,8 +749,9 @@ pub async fn yt_chart_fresh(ctx: &Ctx, country: &str, force: bool) -> (String, V
                 .unwrap_or_default()
         };
         let raw_title = col(0);
-        let artist = col(1);
-        let artist = artist.strip_suffix(" - Topic").unwrap_or(&artist).trim().to_string();
+        let artist_col = col(1);
+        let artist_first = artist_col.split(" • ").next().unwrap_or(&artist_col);
+        let artist = artist_first.strip_suffix(" - Topic").unwrap_or(artist_first).trim().to_string();
         if raw_title.is_empty() || is_broadcast_upload(&raw_title, &artist) {
             continue;
         }
@@ -705,7 +768,7 @@ pub async fn yt_chart_fresh(ctx: &Ctx, country: &str, force: bool) -> (String, V
         }
     }
     if !out.is_empty() {
-        ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), out.clone()));
+        insert_search_cache(ctx, key, out.clone());
     }
     (chart_name, out)
 }
@@ -713,13 +776,12 @@ pub async fn yt_chart_fresh(ctx: &Ctx, country: &str, force: bool) -> (String, V
 /// Daily Yandex Music streaming chart (automatically localized for CIS regions; includes exact durations and covers).
 pub async fn yandex_chart(ctx: &Ctx, force: bool) -> (String, Vec<Value>) {
     let key = "chart:yandex".to_string();
-    if !force {
-        if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key) {
-            if t.elapsed() < CHART_TTL {
-                let name = v.first().map(|f| text(f.get("chartName")).to_string()).unwrap_or_default();
-                return (name, v.clone());
-            }
-        }
+    if !force
+        && let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key)
+        && t.elapsed() < CHART_TTL
+    {
+        let name = v.first().map(|f| text(f.get("chartName")).to_string()).unwrap_or_default();
+        return (name, v.clone());
     }
     let Ok(resp) = ctx
         .client
@@ -798,7 +860,7 @@ pub async fn yandex_chart(ctx: &Ctx, force: bool) -> (String, Vec<Value>) {
         }
     }
     if !out.is_empty() {
-        ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), out.clone()));
+        insert_search_cache(ctx, key, out.clone());
     }
     (chart_name, out)
 }
@@ -810,13 +872,12 @@ pub async fn apple_chart(ctx: &Ctx, country: &str, force: bool) -> (String, Vec<
         return (String::new(), Vec::new());
     }
     let key = format!("chart:apple:{cc}");
-    if !force {
-        if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key) {
-            if t.elapsed() < CHART_TTL {
-                let name = v.first().map(|f| text(f.get("chartName")).to_string()).unwrap_or_default();
-                return (name, v.clone());
-            }
-        }
+    if !force
+        && let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key)
+        && t.elapsed() < CHART_TTL
+    {
+        let name = v.first().map(|f| text(f.get("chartName")).to_string()).unwrap_or_default();
+        return (name, v.clone());
     }
     let url = format!("https://rss.marketingtools.apple.com/api/v2/{cc}/music/most-played/50/songs.json");
     let Ok(resp) = ctx.client.get(&url).header("User-Agent", UA).timeout(Duration::from_secs(8)).send().await else {
@@ -843,8 +904,8 @@ pub async fn apple_chart(ctx: &Ctx, country: &str, force: bool) -> (String, Vec<
     let mut out = Vec::new();
     for item in results {
         let id = text(item.get("id")).trim();
-        let title = text(item.get("name")).trim();
-        let artist = text(item.get("artistName")).trim();
+        let title = crate::extras::html_unescape(text(item.get("name")).trim());
+        let artist = crate::extras::html_unescape(text(item.get("artistName")).trim());
         if id.is_empty() || title.is_empty() || artist.is_empty() {
             continue;
         }
@@ -870,7 +931,7 @@ pub async fn apple_chart(ctx: &Ctx, country: &str, force: bool) -> (String, Vec<
         }
     }
     if !out.is_empty() {
-        ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), out.clone()));
+        insert_search_cache(ctx, key, out.clone());
     }
     (chart_name, out)
 }
@@ -925,28 +986,30 @@ pub async fn find_video_id_len(ctx: &Ctx, artist: &str, title: &str, duration: f
         return None;
     }
     let key = format!("vid:{q}");
-    if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key) {
-        if t.elapsed() < Duration::from_secs(24 * 3600) {
-            return v.first().map(|x| text(x.get("id")).to_string()).filter(|x| !x.is_empty());
-        }
+    if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key)
+        && t.elapsed() < Duration::from_secs(24 * 3600)
+    {
+        return v.first().map(|x| text(x.get("id")).to_string()).filter(|x| !x.is_empty());
     }
     let found = ytm_search(ctx, &q).await.unwrap_or_default();
     let hint = TrackHint { artist, title, duration };
     let id = best_match(&found, Some(&hint)).map(|x| text(x.get("id")).to_string()).unwrap_or_default();
-    ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), vec![json!({ "id": id })]));
+    if !found.is_empty() {
+        insert_search_cache(ctx, key, vec![json!({ "id": id })]);
+    }
     if id.is_empty() { None } else { Some(id) }
 }
 
 /// "Radio" of a track on YouTube Music: about 50 tracks that people play after it. Works for music of any language.
 pub async fn yt_radio(ctx: &Ctx, video_id: &str) -> Vec<Value> {
-    if video_id.is_empty() {
+    if !valid_video_id(video_id) {
         return Vec::new();
     }
     let key = format!("radio:{video_id}");
-    if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key) {
-        if t.elapsed() < Duration::from_secs(30 * 60) {
-            return v.clone();
-        }
+    if let Some((t, v)) = ctx.search_cache.lock().unwrap().get(&key)
+        && t.elapsed() < Duration::from_secs(30 * 60)
+    {
+        return v.clone();
     }
     let body = json!({
         "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "en", "gl": "US" } },
@@ -990,19 +1053,22 @@ pub async fn yt_radio(ctx: &Ctx, video_id: &str) -> Vec<Value> {
             continue;
         }
         let dur = parse_duration(text(r.pointer("/lengthText/runs/0/text")));
-        if dur > 0 && (dur > 660 || dur < 40) {
+        if dur > 0 && !(40..=660).contains(&dur) {
             continue;
         }
         let thumb = format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg");
         let mut item = track(id, title, artist.strip_suffix(" - Topic").unwrap_or(&artist), "", dur, &thumb, false);
         item["platform"] = json!("ytmusic");
-        if let Some(v) = parts.get(1).and_then(|p| p.trim().strip_suffix(" views")) {
+        if let Some(v) = parts
+            .get(1)
+            .and_then(|p| p.trim().strip_suffix(" views").or_else(|| p.trim().strip_suffix(" plays")))
+        {
             item["playsText"] = json!(v.trim());
         }
         out.push(item);
     }
     if !out.is_empty() {
-        ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), out.clone()));
+        insert_search_cache(ctx, key, out.clone());
     }
     out
 }
@@ -1065,20 +1131,19 @@ pub async fn video_meta(ctx: &Ctx, id: &str) -> Value {
         .json(&body)
         .send()
         .await
+        && let Ok(root) = resp.json::<Value>().await
     {
-        if let Ok(root) = resp.json::<Value>().await {
-            let mut rows = Vec::new();
-            find_all(&root, "playlistPanelVideoRenderer", &mut rows);
-            if let Some(r) = rows.iter().find(|r| text(r.get("videoId")) == id) {
-                let title = text(r.pointer("/title/runs/0/text")).trim().to_string();
-                let artist = r
-                    .pointer("/longBylineText/runs/0/text")
-                    .or_else(|| r.pointer("/shortBylineText/runs/0/text"))
-                    .map(|v| text(Some(v)).trim().trim_end_matches(" - Topic").to_string())
-                    .unwrap_or_default();
-                if !title.is_empty() && !artist.is_empty() {
-                    return json!({ "success": true, "title": title, "fullTitle": title, "artist": artist });
-                }
+        let mut rows = Vec::new();
+        find_all(&root, "playlistPanelVideoRenderer", &mut rows);
+        if let Some(r) = rows.iter().find(|r| text(r.get("videoId")) == id) {
+            let title = text(r.pointer("/title/runs/0/text")).trim().to_string();
+            let artist = r
+                .pointer("/longBylineText/runs/0/text")
+                .or_else(|| r.pointer("/shortBylineText/runs/0/text"))
+                .map(|v| text(Some(v)).trim().trim_end_matches(" - Topic").to_string())
+                .unwrap_or_default();
+            if !title.is_empty() && !artist.is_empty() {
+                return json!({ "success": true, "title": title, "fullTitle": title, "artist": artist });
             }
         }
     }
@@ -1181,13 +1246,16 @@ fn match_score(cand: &Value, hint: &TrackHint, index: usize) -> f64 {
     let mut score = 0.0;
     if !want_title.is_empty() && want_title == cand_title {
         score += 6.0;
-    } else if want_title.len() >= 4 && cand_title.len() >= 4 && (want_title.contains(&cand_title) || cand_title.contains(&want_title)) {
+    } else if want_title.chars().count() >= 4
+        && cand_title.chars().count() >= 4
+        && (want_title.contains(&cand_title) || cand_title.contains(&want_title))
+    {
         score += 1.5;
     } else {
         score -= 3.0;
     }
     let norm = |s: &str| -> String { s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect() };
-    let want_artists: Vec<String> = hint.artist.split([',', '&', ';', '/']).map(|a| norm(a)).filter(|a| !a.is_empty()).collect();
+    let want_artists: Vec<String> = hint.artist.split([',', '&', ';', '/']).map(&norm).filter(|a| !a.is_empty()).collect();
     let cand_artist = norm(text(cand.get("artist")));
     if want_artists.is_empty() || want_artists.iter().any(|a| cand_artist.contains(a.as_str()) || a.contains(cand_artist.as_str())) {
         score += 3.0;
@@ -1214,7 +1282,7 @@ pub fn best_match<'a>(found: &'a [Value], hint: Option<&TrackHint>) -> Option<&'
     let mut best: Option<(f64, &Value)> = None;
     for (i, c) in found.iter().take(10).enumerate() {
         let sc = match_score(c, hint, i);
-        if best.map_or(true, |(b, _)| sc > b) {
+        if best.is_none_or(|(b, _)| sc > b) {
             best = Some((sc, c));
         }
     }
@@ -1230,7 +1298,7 @@ pub fn exact_match<'a>(found: &'a [Value], hint: &TrackHint) -> Option<&'a Value
         return None;
     }
     let norm = |s: &str| -> String { s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect() };
-    let want_artists: Vec<String> = hint.artist.split([',', '&', ';', '/']).map(|a| norm(a)).filter(|a| !a.is_empty()).collect();
+    let want_artists: Vec<String> = hint.artist.split([',', '&', ';', '/']).map(&norm).filter(|a| !a.is_empty()).collect();
     let want_w = title_words(hint.title);
     let mut best: Option<(f64, &Value)> = None;
     for (i, c) in found.iter().take(10).enumerate() {
@@ -1246,17 +1314,17 @@ pub fn exact_match<'a>(found: &'a [Value], hint: &TrackHint) -> Option<&'a Value
         let diff = if hint.duration > 0.0 && dur > 0.0 { Some((hint.duration - dur).abs()) } else { None };
         let same_title = base_title(text(c.get("title"))) == want_title;
         let ok = if same_title {
-            diff.map_or(true, |d| d <= 10.0)
+            diff.is_none_or(|d| d <= 10.0)
         } else {
             let shared = want_w.iter().filter(|w| cand_w.contains(w)).count() as f64;
             let all = (want_w.len() + cand_w.len()) as f64 - shared;
-            diff.map_or(false, |d| d <= 2.0) && all > 0.0 && shared / all >= 0.5
+            diff.is_some_and(|d| d <= 2.0) && all > 0.0 && shared / all >= 0.5
         };
         if !ok {
             continue;
         }
         let rank = diff.unwrap_or(5.0) + if same_title { 0.0 } else { 3.0 } + i as f64 * 0.1;
-        if best.map_or(true, |(b, _)| rank < b) {
+        if best.is_none_or(|(b, _)| rank < b) {
             best = Some((rank, c));
         }
     }
@@ -1282,7 +1350,7 @@ pub async fn confirm_tracks(ctx: &Ctx, tracks: Vec<Value>) -> Vec<Value> {
                 let hint = TrackHint { artist, title, duration: t.get("duration").and_then(Value::as_f64).unwrap_or(0.0) };
                 let vid = exact_match(&found, &hint).map(|m| text(m.get("id")).to_string()).unwrap_or_default();
                 if !found.is_empty() {
-                    ctx.search_cache.lock().unwrap().insert(key, (Instant::now(), vec![json!({ "id": vid })]));
+                    insert_search_cache(ctx, key, vec![json!({ "id": vid })]);
                 }
                 vid
             }
@@ -1313,10 +1381,10 @@ pub async fn page_url_for_hint(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str,
         return Err("could not find the track on YouTube".into());
     }
     let key = format!("search:{}:{}", q.to_lowercase(), hint.map_or(0, |h| (h.duration / 5.0) as u64));
-    if let Some((t, u)) = ctx.stream_cache.lock().unwrap().get(&key) {
-        if t.elapsed() < STREAM_TTL {
-            return Ok(u.clone());
-        }
+    if let Some((exp, u)) = ctx.stream_cache.lock().unwrap().get(&key)
+        && Instant::now() < *exp
+    {
+        return Ok(u.clone());
     }
     let found = ytm_search(ctx, q).await.unwrap_or_default();
     let first = match hint.filter(|h| !h.title.trim().is_empty()) {
@@ -1324,17 +1392,21 @@ pub async fn page_url_for_hint(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str,
         None => best_match(&found, None).ok_or("could not find the track on YouTube")?,
     };
     let page = text(first.get("url")).to_string();
-    insert_stream_cache(ctx, key, page.clone());
+    insert_stream_cache_with_ttl(ctx, key, page.clone(), STREAM_TTL);
     Ok(page)
 }
 
 fn cached_stream(ctx: &Ctx, page_url: &str) -> Option<String> {
+    let now = Instant::now();
     let cache = ctx.stream_cache.lock().unwrap();
-    cache.get(page_url).filter(|(t, _)| t.elapsed() < STREAM_TTL).map(|(_, u)| u.clone())
+    cache.get(page_url).filter(|(exp, _)| now < *exp).map(|(_, u)| u.clone())
 }
 
 // Resolves several YouTube pages with ONE yt-dlp start (starting the tool costs more than a page).
 async fn resolve_batch(ctx: &Arc<Ctx>, pages: Vec<String>) {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
     let mut safe_pages = Vec::new();
     let has_proxy = ctx.client.active_proxy().is_some();
     for p in pages {
@@ -1362,45 +1434,72 @@ async fn resolve_batch(ctx: &Arc<Ctx>, pages: Vec<String>) {
         }
     }
     let _guard = ResolvingGuard { ctx: ctx.clone(), urls: todo.clone() };
-    let (ctx2, urls) = (ctx.clone(), todo);
-    let _ = tokio::time::timeout(
-        Duration::from_secs(45),
-        tauri::async_runtime::spawn_blocking(move || {
-            use std::io::{BufRead, BufReader};
-            use std::process::Stdio;
 
-            let mut cmd = tools::ytdlp_command(&ctx2);
-            cmd.env("PYTHONUNBUFFERED", "1");
-            cmd.args([
-                "-q",
-                "--no-warnings",
-                "--no-playlist",
-                "--ignore-errors",
-                "--socket-timeout",
-                "15",
-                "-f",
-                "bestaudio[ext=m4a]/bestaudio",
-                "--print",
-                "%(id)s|%(url)s",
-                "--",
-            ]);
-            cmd.args(&urls);
-            // Make each result playable while the rest of the batch is still resolving.
-            let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
-            let stdout = child.stdout.take().expect("piped stdout");
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let Some((id, direct)) = line.trim().split_once('|') else { continue };
-                if !direct.starts_with("http") {
-                    continue;
-                }
-                if let Some(page) = urls.iter().find(|p| crate::cache::key_for(p) == id) {
-                    insert_stream_cache(&ctx2, page.clone(), direct.to_string());
-                }
+    let mut std_cmd = tools::ytdlp_command(ctx);
+    std_cmd.env("PYTHONUNBUFFERED", "1");
+    std_cmd.args([
+        "-q",
+        "--no-warnings",
+        "--no-playlist",
+        "--ignore-errors",
+        "--socket-timeout",
+        "15",
+        "-f",
+        "bestaudio[ext=m4a]/bestaudio",
+        "--print",
+        "%(id)s|%(url)s",
+        "--",
+    ]);
+    std_cmd.args(&todo);
+
+    let mut cmd = tokio::process::Command::from(std_cmd);
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let Ok(mut child) = cmd.spawn() else {
+        return;
+    };
+    let pid = child.id();
+
+    struct ChildTreeGuard(Option<u32>);
+    impl Drop for ChildTreeGuard {
+        fn drop(&mut self) {
+            if let Some(p) = self.0.take() {
+                std::thread::spawn(move || tools::kill_process_tree(p));
             }
-            let _ = child.wait();
-        }),
-    )
-    .await;
+        }
+    }
+    let mut tree_guard = ChildTreeGuard(pid);
+
+    let Some(stdout) = child.stdout.take() else {
+        return;
+    };
+    let mut lines = BufReader::new(stdout).lines();
+    let work = async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Some((id, direct)) = line.trim().split_once('|') else {
+                continue;
+            };
+            if !direct.starts_with("http") {
+                continue;
+            }
+            if let Some(page) = todo.iter().find(|p| crate::cache::key_for(p) == id) {
+                insert_resolved_stream_cache(ctx, page.clone(), direct.to_string());
+            }
+        }
+        let _ = child.wait().await;
+    };
+
+    if tokio::time::timeout(Duration::from_secs(45), work).await.is_ok() {
+        tree_guard.0 = None;
+    } else {
+        if let Some(p) = tree_guard.0.take() {
+            let _ = tauri::async_runtime::spawn_blocking(move || tools::kill_process_tree(p)).await;
+        }
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
 }
 
 // Gets streams ready before the listener presses play (search results, the next tracks, a hovered row).
@@ -1431,23 +1530,31 @@ pub async fn prefetch(ctx: Arc<Ctx>, tracks: Vec<Value>) {
 }
 
 pub async fn resolve_direct(ctx: &Arc<Ctx>, page_url: &str) -> Result<String, String> {
+    resolve_direct_inner(ctx, page_url, false).await
+}
+
+async fn resolve_direct_inner(ctx: &Arc<Ctx>, page_url: &str, force_refresh: bool) -> Result<String, String> {
     let validated = crate::net::validate_public_http_url_with_proxy(page_url, ctx.client.active_proxy().is_some()).await?.to_string();
     let page_url = validated.as_str();
-    if let Some(u) = cached_stream(ctx, page_url) {
+    if force_refresh {
+        ctx.stream_cache.lock().unwrap().remove(page_url);
+    } else if let Some(u) = cached_stream(ctx, page_url) {
         return Ok(u);
     }
-    // A background preparation of this page may already be running: wait for it instead of starting the tool twice.
-    for _ in 0..80 {
-        if !ctx.resolving.lock().unwrap().contains(page_url) {
-            break;
+    if !force_refresh {
+        // A background preparation of this page may already be running: wait for it instead of starting the tool twice.
+        for _ in 0..80 {
+            if !ctx.resolving.lock().unwrap().contains(page_url) {
+                break;
+            }
+            if let Some(u) = cached_stream(ctx, page_url) {
+                return Ok(u);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         if let Some(u) = cached_stream(ctx, page_url) {
             return Ok(u);
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    if let Some(u) = cached_stream(ctx, page_url) {
-        return Ok(u);
     }
     let ctx2 = ctx.clone();
     let url = page_url.to_string();
@@ -1463,7 +1570,7 @@ pub async fn resolve_direct(ctx: &Arc<Ctx>, page_url: &str) -> Result<String, St
     })
     .await
     .map_err(|e| e.to_string())??;
-    insert_stream_cache(ctx, page_url.to_string(), direct.clone());
+    insert_resolved_stream_cache(ctx, page_url.to_string(), direct.clone());
     Ok(direct)
 }
 
@@ -1471,7 +1578,11 @@ pub async fn stream_info(ctx: &Arc<Ctx>, q: &std::collections::HashMap<String, S
     let get = |k: &str| q.get(k).cloned().unwrap_or_default();
     let mut url = get("url");
     let for_share = get("forShare") == "1";
-    if !for_share && get("forceYtDlp") != "1" {
+    let force_ytdlp = matches!(q.get("forceYtDlp").map(String::as_str), Some("1" | "true"));
+    if force_ytdlp && !url.is_empty() {
+        ctx.stream_cache.lock().unwrap().remove(&url);
+    }
+    if !for_share && !force_ytdlp {
         let id = get("id");
         let cached = if id.is_empty() { None } else { crate::cache::find(ctx, &id) }
             .or_else(|| if url.is_empty() { None } else { crate::cache::find(ctx, &crate::cache::key_for(&url)) })
@@ -1484,17 +1595,23 @@ pub async fn stream_info(ctx: &Arc<Ctx>, q: &std::collections::HashMap<String, S
     if url.is_empty() || is_catalog_id(&get("id")) {
         let query = if !get("q").is_empty() { get("q") } else { format!("{} {}", get("artist"), get("title")) };
         let (h_artist, h_title) = (get("artist"), get("title"));
-        let hint = TrackHint { artist: &h_artist, title: &h_title, duration: get("duration").parse::<f64>().unwrap_or(0.0) };
+        let dur_hint = get("duration").parse::<f64>().unwrap_or(0.0);
+        if force_ytdlp {
+            let search_key = format!("search:{}:{}", query.trim().to_lowercase(), (dur_hint / 5.0) as u64);
+            ctx.stream_cache.lock().unwrap().remove(&search_key);
+        }
+        let hint = TrackHint { artist: &h_artist, title: &h_title, duration: dur_hint };
         url = page_url_for_hint(ctx, &get("id"), "", &query, Some(&hint)).await?;
         // The track may already be saved for offline under its YouTube id.
-        if !for_share && get("forceYtDlp") != "1" {
-            if let Some((key, _)) = crate::cache::find(ctx, &crate::cache::key_for(&url)) {
-                let local = format!("http://127.0.0.1:{}/api/local-track?id={}", ctx.port, urlencode(&key));
-                return Ok(json!({ "success": true, "isLocal": true, "streamUrl": local, "rawStreamUrl": local, "proxyUrl": local, "isHls": false }));
-            }
+        if !for_share
+            && !force_ytdlp
+            && let Some((key, _)) = crate::cache::find(ctx, &crate::cache::key_for(&url))
+        {
+            let local = format!("http://127.0.0.1:{}/api/local-track?id={}", ctx.port, urlencode(&key));
+            return Ok(json!({ "success": true, "isLocal": true, "streamUrl": local, "rawStreamUrl": local, "proxyUrl": local, "isHls": false }));
         }
     }
-    let raw = resolve_direct(ctx, &url).await?;
+    let raw = resolve_direct_inner(ctx, &url, force_ytdlp).await?;
     let resolved_id = crate::cache::key_for(&url);
     let is_hls = raw.contains(".m3u8");
     let proxied = format!("http://127.0.0.1:{}/api/audio-proxy?url={}", ctx.port, urlencode(&raw));
@@ -1522,12 +1639,19 @@ pub fn urlencode(s: &str) -> String {
 }
 
 pub fn custom_lyrics_path(ctx: &Ctx, title: &str, artist: &str) -> std::path::PathBuf {
+    let key = format!("{}\u{1}{}", title.trim().to_lowercase(), artist.trim().to_lowercase());
+    let dir = ctx.data_dir.join("lyrics-custom");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(format!("{}.lrc", crate::sha256_hex16(&key)))
+}
+
+fn legacy_custom_lyrics_path(ctx: &Ctx, title: &str, artist: &str) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{}\u{1}{}", title.trim().to_lowercase(), artist.trim().to_lowercase()).hash(&mut h);
-    let dir = ctx.data_dir.join("lyrics-custom");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join(format!("{:016x}.lrc", h.finish()))
+    ctx.data_dir
+        .join("lyrics-custom")
+        .join(format!("{:016x}.lrc", h.finish()))
 }
 
 /// "Song (feat. X) - 2011 Remaster" -> "song": what two spellings of a title have in common.
@@ -1641,7 +1765,9 @@ pub async fn lyrics(ctx: &Ctx, title: &str, artist: &str, duration: &str) -> Val
     if title.trim().is_empty() {
         return empty;
     }
-    if let Ok(custom) = std::fs::read_to_string(custom_lyrics_path(ctx, title, artist)) {
+    if let Ok(custom) = std::fs::read_to_string(custom_lyrics_path(ctx, title, artist))
+        .or_else(|_| std::fs::read_to_string(legacy_custom_lyrics_path(ctx, title, artist)))
+    {
         return json!({ "success": true, "lyrics": custom, "isCustom": true, "isExplicit": false });
     }
     let dur = duration.parse::<f64>().unwrap_or(0.0);
@@ -1656,12 +1782,12 @@ pub async fn lyrics(ctx: &Ctx, title: &str, artist: &str, duration: &str) -> Val
         found = text;
     }
     // LRCLIB has no timed text, or only for a recording of another length: the second source is asked.
-    if !is_timed(&found) || approx {
-        if let Some(lrc) = crate::extras::netease_lrc(ctx, title, artist, dur).await {
-            found = lrc;
-            approx = false;
-            length_off = 0.0;
-        }
+    if (!is_timed(&found) || approx)
+        && let Some(lrc) = crate::extras::netease_lrc(ctx, title, artist, dur).await
+    {
+        found = lrc;
+        approx = false;
+        length_off = 0.0;
     }
     // The only timed text is for a recording that is clearly another one (a studio version for a live track...):
     // its timing would be wrong all the way through, so the words are shown without timing instead.
@@ -1678,10 +1804,10 @@ pub async fn lyrics(ctx: &Ctx, title: &str, artist: &str, duration: &str) -> Val
         unsynced = true;
     }
     // Still nothing: plain text from Genius, so the track at least shows its words.
-    if found.trim().is_empty() {
-        if let Some(text) = crate::extras::genius_plain(ctx, title, artist).await {
-            found = text;
-        }
+    if found.trim().is_empty()
+        && let Some(text) = crate::extras::genius_plain(ctx, title, artist).await
+    {
+        found = text;
     }
     json!({ "success": true, "lyrics": found, "isCustom": false, "isExplicit": false, "approx": approx, "unsynced": unsynced })
 }
@@ -1797,9 +1923,10 @@ async fn dz_releases(ctx: &Ctx, id: u64, artist_name: &str) -> Vec<Value> {
         let date = text(it.get("release_date")).to_string();
         let cover = ["cover_xl", "cover_big", "cover_medium"].iter().map(|k| text(it.get(*k))).find(|s| !s.is_empty()).unwrap_or("").to_string();
         list.push((date.clone(), json!({
-            "id": it.get("id").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default(),
+            "id": it.get("id").and_then(Value::as_u64).map(|n| format!("dz:{n}")).unwrap_or_default(),
             "title": title, "artist": artist_name, "cover": cover,
-            "year": date.chars().take(4).collect::<String>(), "releaseDate": date, "recordType": kind
+            "year": date.chars().take(4).collect::<String>(), "releaseDate": date, "recordType": kind,
+            "source": "deezer"
         })));
     }
     list.sort_by(|a, b| b.0.cmp(&a.0));
@@ -1823,9 +1950,7 @@ fn clean_itunes_release(it: &Value, fallback_artist: &str) -> Option<Value> {
     if raw_title.is_empty() || raw_date.starts_with("0000") {
         return None;
     }
-    let Some(date_slice) = raw_date.get(..10) else {
-        return None;
-    };
+    let date_slice = raw_date.get(..10)?;
     let date = date_slice.to_string();
     let cover = text(it.get("artworkUrl100")).replace("100x100", "600x600");
     if cover.is_empty() {
@@ -1966,7 +2091,7 @@ async fn deezer_artist_releases(client: &reqwest::Client, name: &str, want: &str
             continue;
         }
         out.push(json!({
-            "id": it.get("id").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default(),
+            "id": it.get("id").and_then(Value::as_u64).map(|n| format!("dz:{n}")).unwrap_or_default(),
             "title": title, "artist": display, "cover": cover,
             "year": date.chars().take(4).collect::<String>(), "releaseDate": date,
             "recordType": text(it.get("record_type")), "source": "deezer"
@@ -2035,11 +2160,11 @@ pub async fn new_releases(ctx: &Ctx, artists: &[String], force_refresh: bool) ->
             ));
         }
         for (cache_key, h) in handles {
-            if let Ok(list) = h.await {
-                if !list.is_empty() {
-                    ctx.search_cache.lock().unwrap().insert(cache_key, (Instant::now(), list.clone()));
-                    all.extend(list);
-                }
+            if let Ok(list) = h.await
+                && !list.is_empty()
+            {
+                insert_search_cache(ctx, cache_key, list.clone());
+                all.extend(list);
             }
         }
     }
@@ -2066,7 +2191,7 @@ pub async fn artist_all_tracks(ctx: &Ctx, id: u64, artist_name: &str) -> Vec<Val
     let mut handles = Vec::new();
     for rel in &releases {
         let client = ctx.client.clone();
-        let rid = text(rel.get("id")).to_string();
+        let rid = text(rel.get("id")).strip_prefix("dz:").unwrap_or(text(rel.get("id"))).to_string();
         handles.push(tauri::async_runtime::spawn(async move {
             let url = format!("https://api.deezer.com/album/{rid}/tracks?limit=100");
             client.get(url).timeout(Duration::from_secs(10)).send().await.ok()?.json::<Value>().await.ok()
@@ -2118,13 +2243,25 @@ pub async fn top_moment(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str) -> Val
     let Ok(valid_page) = crate::net::validate_host_url(&page, &["youtube.com", "youtu.be"]) else {
         return json!({ "success": true, "time": null });
     };
-    let page = valid_page.to_string();
+    let page = if valid_page.host_str().is_some_and(|h| h.eq_ignore_ascii_case("youtu.be")) {
+        let vid = valid_page.path().trim_matches('/');
+        if valid_video_id(vid) {
+            format!("https://www.youtube.com/watch?v={vid}")
+        } else {
+            return json!({ "success": true, "time": null });
+        }
+    } else {
+        valid_page.to_string()
+    };
     if !page.contains("youtube.com/watch") {
         return json!({ "success": true, "time": null });
     }
     let key = crate::cache::key_for(&page);
-    if let Some(saved) = moments_load(ctx).get(&key) {
-        return json!({ "success": true, "time": saved.get("time").cloned().unwrap_or(Value::Null), "views": saved.get("views").cloned().unwrap_or(Value::Null) });
+    {
+        let _lock = ctx.moments_lock.lock().unwrap();
+        if let Some(saved) = moments_load(ctx).get(&key) {
+            return json!({ "success": true, "time": saved.get("time").cloned().unwrap_or(Value::Null), "views": saved.get("views").cloned().unwrap_or(Value::Null) });
+        }
     }
     let ctx2 = ctx.clone();
     let info = tauri::async_runtime::spawn_blocking(move || -> Option<Value> {
@@ -2145,18 +2282,21 @@ pub async fn top_moment(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str) -> Val
         if duration > 0.0 && (start < duration * 0.08 || start > duration * 0.95) {
             continue;
         }
-        if best.map_or(true, |(_, v)| value > v) {
+        if best.is_none_or(|(_, v)| value > v) {
             best = Some((start, value));
         }
     }
     let time = best.filter(|(_, v)| *v >= 0.15).map(|(t, _)| json!(t)).unwrap_or(Value::Null);
     let views = info.get("view_count").cloned().unwrap_or(Value::Null);
-    let mut all = moments_load(ctx);
-    if all.len() > 3000 {
-        all.clear();
+    {
+        let _lock = ctx.moments_lock.lock().unwrap();
+        let mut all = moments_load(ctx);
+        if all.len() > 3000 {
+            all.clear();
+        }
+        all.insert(key, json!({ "time": time, "views": views }));
+        let _ = crate::atomic_write(&moments_path(ctx), Value::Object(all).to_string().as_bytes());
     }
-    all.insert(key, json!({ "time": time, "views": views }));
-    let _ = std::fs::write(moments_path(ctx), Value::Object(all).to_string());
     json!({ "success": true, "time": time, "views": views })
 }
 
@@ -2187,5 +2327,28 @@ mod tests {
         assert_eq!(rel["title"], "Трек");
         assert_eq!(rel["recordType"], "single");
         assert_eq!(rel["releaseDate"], "2026-12-01");
+    }
+
+    #[test]
+    fn stream_ttl_honors_url_expire_and_short_hls_soundcloud_ttl() {
+        let now = 1_750_000_000;
+        let yt_exp = now + 960;
+        let yt_url = format!("https://rr1---sn-abc.googlevideo.com/videoplayback?expire={yt_exp}&id=123");
+        assert_eq!(
+            stream_ttl_for_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ", &yt_url, now),
+            Duration::from_secs(900)
+        );
+
+        let sc_hls = "https://cf-media.sndcdn.com/playlist.m3u8?Policy=abc";
+        assert_eq!(
+            stream_ttl_for_url("https://soundcloud.com/a/b", sc_hls, now),
+            SHORT_STREAM_TTL
+        );
+
+        let sc_signed = format!("https://cf-media.sndcdn.com/track.mp3?Expires={}", now + 660);
+        assert_eq!(
+            stream_ttl_for_url("https://soundcloud.com/a/b", &sc_signed, now),
+            Duration::from_secs(600)
+        );
     }
 }

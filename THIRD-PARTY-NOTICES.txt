@@ -1,3 +1,6 @@
+Jeem Music Player — License & Third-Party Software Notices
+==========================================================
+
 MIT License
 
 Copyright (c) 2026 rootscripts
@@ -19,3 +22,167 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+================================================================================
+THIRD-PARTY SOFTWARE NOTICES AND ATTRIBUTIONS
+================================================================================
+
+Jeem incorporates, bundles as external sidecar executables, or interacts with
+the following third-party open-source components. Each component remains subject
+to its own copyright holders and license terms listed below.
+
+--------------------------------------------------------------------------------
+1. External Command-Line Media Tools (Bundled Sidecars / User-Installed)
+--------------------------------------------------------------------------------
+
+A. yt-dlp
+   Project URL: https://github.com/yt-dlp/yt-dlp
+   License: The Unlicense (Public Domain)
+
+   This is free and unencumbered software released into the public domain.
+   Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+   this software, either in source code form or as a compiled binary, for any
+   purpose, commercial or non-commercial, and by any means.
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+B. FFmpeg
+   Project URL: https://ffmpeg.org/
+   Windows Builds: https://www.gyan.dev/ffmpeg/builds/
+                   https://github.com/BtbN/FFmpeg-Builds
+   License: GNU Lesser General Public License (LGPL) version 2.1 or later;
+            builds compiled with optional GPL codecs (such as x264/x265 in
+            ffmpeg-release-essentials or win64-gpl packages) are governed as a
+            whole by the GNU General Public License (GPL) version 2 or later
+            (or version 3 where applicable).
+
+   Notice of Use:
+   Jeem does NOT link against FFmpeg libraries (libavcodec, libavformat,
+   libavutil, libavfilter, libswresample, etc.) either statically or
+   dynamically. FFmpeg is distributed/downloaded solely as a standalone,
+   unmodified external executable (`ffmpeg.exe`) and invoked via standard
+   operating-system process execution (`CreateProcess` / command-line pipes).
+   FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
+   Complete FFmpeg source code and build scripts corresponding to the Windows
+   binaries are available from https://ffmpeg.org/download.html,
+   https://www.gyan.dev/ffmpeg/builds/, and
+   https://github.com/BtbN/FFmpeg-Builds.
+   Full texts of the GNU LGPL v2.1 and GNU GPL v2/v3 are available at:
+   https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+   https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+   https://www.gnu.org/licenses/gpl-3.0.html
+
+--------------------------------------------------------------------------------
+2. Frontend & Renderer Libraries
+--------------------------------------------------------------------------------
+
+A. hls.js
+   Project URL: https://github.com/video-dev/hls.js
+   Copyright (c) 2017 Dailymotion (http://www.dailymotion.com) and hls.js
+   contributors
+   License: Apache License, Version 2.0
+
+B. Monaco Editor
+   Project URL: https://github.com/microsoft/monaco-editor
+   Copyright (c) Microsoft Corporation. All rights reserved.
+   License: MIT License
+
+--------------------------------------------------------------------------------
+3. Rust Backend Crates & Desktop Runtime Dependencies
+--------------------------------------------------------------------------------
+
+A. Tauri Framework & Official Plugins
+   Crates: tauri, tauri-build, tauri-plugin-dialog,
+           tauri-plugin-global-shortcut, tauri-plugin-opener,
+           tauri-plugin-updater
+   Project URL: https://github.com/tauri-apps/tauri
+   Copyright (c) 2019 - present, The Tauri Programme within The Commons
+   Conservancy.
+   License: Apache-2.0 OR MIT
+
+B. Tokio & Axum Async Runtime / HTTP Stack
+   Crates: tokio, axum
+   Project URL: https://github.com/tokio-rs/tokio
+                https://github.com/tokio-rs/axum
+   Copyright (c) Tokio Contributors
+   License: MIT License
+
+C. Reqwest HTTP Client
+   Crate: reqwest (with rustls TLS backend)
+   Project URL: https://github.com/seanmonstar/reqwest
+   Copyright (c) 2016 Sean McArthur
+   License: Apache-2.0 OR MIT
+
+D. Serde & Serde JSON
+   Crates: serde, serde_json
+   Project URL: https://github.com/serde-rs/serde
+                https://github.com/serde-rs/json
+   Copyright (c) Erick Tryzelaar and David Tolnay
+   License: Apache-2.0 OR MIT
+
+E. Audio Metadata & Media Tagging Ecosystem
+   Crate Reference: lofty (https://github.com/Serial-ATA/lofty-rs)
+   Copyright (c) Serial-ATA
+   License: Apache-2.0 OR MIT
+
+F. Cryptography, Compression, Encoding & Futures Utilities
+   - sha2 (https://github.com/RustCrypto/hashes) — Copyright (c) RustCrypto
+     Developers — License: Apache-2.0 OR MIT
+   - md5 (https://github.com/stainless-steel/md5) — Copyright (c) Ivan Ukhov
+     and contributors — License: Apache-2.0 OR MIT
+   - base64 (https://github.com/marshallpierce/rust-base64) — Copyright (c)
+     Alice Maz, Marshall Pierce — License: Apache-2.0 OR MIT
+   - getrandom (https://github.com/rust-random/getrandom) — Copyright (c)
+     The Rand Project Developers — License: Apache-2.0 OR MIT
+   - flate2 (https://github.com/rust-lang/flate2-rs) — Copyright (c) Alex
+     Crichton and contributors — License: Apache-2.0 OR MIT
+   - futures-core (https://github.com/rust-lang/futures-rs) — Copyright (c)
+     Alex Crichton and contributors — License: Apache-2.0 OR MIT
+
+G. Windows API & WebView2 Bindings
+   - windows-sys, windows-core (https://github.com/microsoft/windows-rs)
+     Copyright (c) Microsoft Corporation — License: Apache-2.0 OR MIT
+   - webview2-com (https://github.com/wravery/webview2-rs)
+     Copyright (c) William Avery and contributors — License: Apache-2.0 OR MIT
+
+
+================================================================================
+STANDARD LICENSE TEXTS FOR REFERENCED COMPONENTS
+================================================================================
+
+--- MIT License ---
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+--- Apache License, Version 2.0 ---
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use these components except in compliance with the License.
+You may obtain a copy of the License at:
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.

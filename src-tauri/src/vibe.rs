@@ -1,14 +1,14 @@
 // "My Vibe": an endless stream built from the listener's taste (Deezer artist radios)
 // and, when asked for, a mood / activity / language (Deezer playlists found by keyword).
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{Ctx, ytm};
+use crate::{Ctx, rank, ytm};
 
-fn s<'a>(v: Option<&'a Value>) -> &'a str {
+fn s(v: Option<&Value>) -> &str {
     v.and_then(Value::as_str).unwrap_or("")
 }
 
@@ -160,30 +160,26 @@ fn track_key(artist: &str, title: &str) -> String {
     format!("{}::{}", norm(artist), norm(title))
 }
 
-/// Key that ignores "(Official Video)", "[Remix]", "feat. ..." and similar, so another upload of a liked track is still recognised.
+/// Key that ignores "(Official Video)", "[Remix]", "feat. ...", leading "Artist - " and similar, so another upload of a liked track is still recognised.
 fn loose_key(artist: &str, title: &str) -> String {
-    let mut t = String::new();
-    let mut depth = 0;
-    for c in title.chars() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = (depth - 1).max(0),
-            _ if depth == 0 => t.push(c),
-            _ => {}
-        }
-    }
-    let low = t.to_lowercase();
-    let cut = [" feat", " ft.", " ft ", " - "].iter().filter_map(|m| low.find(m)).min().unwrap_or(low.len());
-    let first = artist.split([',', '&', ';']).next().unwrap_or("");
-    format!("{}::{}", norm(first), norm(&low[..cut]))
+    let first = artist.split([',', '&', ';']).next().unwrap_or(artist);
+    format!("{}::{}", norm(first), rank::clean_title(artist, title))
 }
 
 /// Pick `n` items without repeats; heavier items are more likely.
 fn pick_weighted(rng: &mut Rng, items: &[(usize, f64)], n: usize) -> Vec<usize> {
-    let mut pool: Vec<(usize, f64)> = items.to_vec();
+    let mut pool: Vec<(usize, f64)> = items
+        .iter()
+        .map(|&(idx, w)| (idx, if w.is_finite() && w > 0.0 { w } else { 0.01 }))
+        .collect();
     let mut out = Vec::new();
     while out.len() < n && !pool.is_empty() {
         let total: f64 = pool.iter().map(|x| x.1).sum();
+        if !total.is_finite() || total <= 0.0 {
+            let at = (rng.next() as usize) % pool.len();
+            out.push(pool.remove(at).0);
+            continue;
+        }
         let mut r = (rng.next() % 10_000) as f64 / 10_000.0 * total;
         let mut at = pool.len() - 1;
         for (i, x) in pool.iter().enumerate() {
@@ -209,10 +205,56 @@ fn views_of(t: &Value) -> f64 {
     num.replace(',', "").parse::<f64>().unwrap_or(0.0) * mult
 }
 
+fn parse_track_neg(learn: &Value) -> HashMap<String, f64> {
+    let mut out: HashMap<String, f64> = HashMap::new();
+    let Some(obj) = learn.pointer("/trackNeg").and_then(Value::as_object) else {
+        return out;
+    };
+    for (k, v) in obj {
+        let Some(val) = v.as_f64() else {
+            continue;
+        };
+        if val >= 0.0 {
+            continue;
+        }
+        let mut it = k.splitn(2, "::");
+        let a = it.next().unwrap_or("");
+        let t = it.next().unwrap_or("");
+        let nk = rank::nkey(a, t);
+        if nk.is_empty() || nk.starts_with("::") || nk.ends_with("::") {
+            continue;
+        }
+        out.entry(nk).and_modify(|e| *e += val).or_insert(val);
+    }
+    out
+}
+
+async fn seed_video_id(ctx: &Ctx, t: Option<&Value>) -> Option<String> {
+    let t = t?;
+    let id = s(t.get("id"));
+    if is_youtube_id(id) {
+        return Some(id.to_string());
+    }
+    let artist = s(t.get("artist"));
+    let title = s(t.get("title"));
+    if artist.is_empty() || title.is_empty() {
+        return None;
+    }
+    ytm::find_video_id_len(
+        ctx,
+        artist,
+        title,
+        t.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn recommend_similar_artist(
     ctx: &Arc<Ctx>,
     artist: &str,
     seed_track_id: &str,
+    seed_is_strong: bool,
     avoid_ids: &HashSet<String>,
     avoid_artists: &HashSet<String>,
     avoid_keys: &HashSet<String>,
@@ -231,7 +273,18 @@ async fn recommend_similar_artist(
         }
     );
 
-    let seed_norm = norm(clean_artist);
+    let yt_keys: HashSet<String> = yt_tracks
+        .iter()
+        .map(|t| rank::nkey(s(t.get("artist")), s(t.get("title"))))
+        .filter(|k| !k.is_empty() && !k.ends_with("::"))
+        .collect();
+    let dz_keys: HashSet<String> = dz_tracks
+        .iter()
+        .map(|t| rank::nkey(s(t.get("artist")), s(t.get("title"))))
+        .filter(|k| !k.is_empty() && !k.ends_with("::"))
+        .collect();
+
+    let seed_norm = rank::first_artist_norm(clean_artist);
     let mut mixed: Vec<Value> = Vec::new();
     let max_len = dz_tracks.len().max(yt_tracks.len());
     for i in 0..max_len {
@@ -243,6 +296,17 @@ async fn recommend_similar_artist(
         }
     }
 
+    if !seed_is_strong {
+        mixed.retain(|t| rank::alt_version(s(t.get("title"))) != rank::Alt::Strong);
+    }
+
+    // Lift tracks agreed upon by both YouTube Music and Deezer radios to the front.
+    let (overlap, rest): (Vec<Value>, Vec<Value>) = mixed.into_iter().partition(|t| {
+        let nk = rank::nkey(s(t.get("artist")), s(t.get("title")));
+        yt_keys.contains(&nk) && dz_keys.contains(&nk)
+    });
+    let mut mixed: Vec<Value> = overlap.into_iter().chain(rest).collect();
+
     // Light shuffle inside small windows so order stays relevant yet fresh on refresh.
     for chunk in mixed.chunks_mut(6) {
         rng.shuffle(chunk);
@@ -251,7 +315,7 @@ async fn recommend_similar_artist(
     let mut out: Vec<Value> = Vec::new();
     let mut deferred_same: Vec<Value> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let mut per_artist: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut per_artist: HashMap<String, usize> = HashMap::new();
 
     for t in mixed {
         if out.len() >= limit + 6 {
@@ -263,17 +327,20 @@ async fn recommend_similar_artist(
         if title.is_empty() || art.is_empty() {
             continue;
         }
+        let nk = rank::nkey(art, title);
         if (!seed_track_id.is_empty() && id == seed_track_id.to_lowercase())
             || avoid_ids.contains(&id)
             || avoid_keys.contains(&track_key(art, title))
+            || avoid_keys.contains(&loose_key(art, title))
+            || avoid_keys.contains(&nk)
         {
             continue;
         }
-        let first = norm(art.split([',', '&', ';']).next().unwrap_or(art));
+        let first = rank::first_artist_norm(art);
         if first != seed_norm && avoid_artists.contains(&first) {
             continue;
         }
-        if !seen.insert(loose_key(art, title)) {
+        if !seen.insert(nk) {
             continue;
         }
         // Keep the stream focused on similar artists rather than flooding it with the seed artist alone.
@@ -312,69 +379,147 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
         body.pointer(p).and_then(Value::as_array).into_iter().flatten().map(|v| s(Some(v)).to_lowercase()).collect()
     };
     let avoid_ids = list("/avoid/ids");
-    let avoid_artists: HashSet<String> = list("/avoid/artists").iter().map(|a| norm(a)).collect();
+    let avoid_artists: HashSet<String> = list("/avoid/artists")
+        .iter()
+        .flat_map(|a| [norm(a), rank::first_artist_norm(a)])
+        .filter(|a| !a.is_empty())
+        .collect();
     let avoid_keys: HashSet<String> = list("/avoid/keys")
         .iter()
-        .map(|k| {
+        .flat_map(|k| {
             let mut it = k.splitn(2, "::");
-            format!("{}::{}", norm(it.next().unwrap_or("")), norm(it.next().unwrap_or("")))
+            let a = it.next().unwrap_or("");
+            let t = it.next().unwrap_or("");
+            [format!("{}::{}", norm(a), norm(t)), rank::nkey(a, t)]
         })
+        .filter(|k| !k.is_empty() && !k.starts_with("::") && !k.ends_with("::"))
         .collect();
 
     let sim_artist = s(body.get("similarArtist")).trim();
     if !sim_artist.is_empty() {
         let sim_track_id = s(body.get("similarTrackId")).trim();
-        let sim = recommend_similar_artist(ctx, sim_artist, sim_track_id, &avoid_ids, &avoid_artists, &avoid_keys, limit).await;
+        let sim_title = {
+            let explicit = s(body.get("similarTitle")).trim();
+            let from_settings = s(settings.get("similarTitle")).trim();
+            if !explicit.is_empty() {
+                explicit.to_string()
+            } else if !from_settings.is_empty() {
+                from_settings.to_string()
+            } else if !sim_track_id.is_empty() {
+                let id_low = sim_track_id.to_lowercase();
+                ["favorites", "history", "seeds"]
+                    .iter()
+                    .filter_map(|k| body.get(*k).and_then(Value::as_array))
+                    .flatten()
+                    .find(|t| s(t.get("id")).to_lowercase() == id_low)
+                    .map(|t| s(t.get("title")).to_string())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            }
+        };
+        let seed_is_strong = !sim_title.is_empty() && rank::alt_version(&sim_title) == rank::Alt::Strong;
+        let sim = recommend_similar_artist(
+            ctx,
+            sim_artist,
+            sim_track_id,
+            seed_is_strong,
+            &avoid_ids,
+            &avoid_artists,
+            &avoid_keys,
+            limit,
+        )
+        .await;
         if !sim.is_empty() {
             return sim;
         }
     }
     let known: HashSet<String> = if familiarity == "unknown" {
-        list("/knownArtists").iter().map(|a| norm(a)).collect()
+        list("/knownArtists")
+            .iter()
+            .flat_map(|a| [norm(a), rank::first_artist_norm(a)])
+            .filter(|a| !a.is_empty())
+            .collect()
     } else {
         HashSet::new()
     };
 
     let arr = |k: &str| -> Vec<Value> { body.get(k).and_then(Value::as_array).cloned().unwrap_or_default() };
+    let no_chart = body.get("noChart").and_then(Value::as_bool).unwrap_or(false);
     let favorites = arr("favorites");
     let history = arr("history");
     let liked_now = arr("likedNow");
+    let explicit_seeds = arr("seeds");
     let favorite_keys: HashSet<String> = favorites.iter().map(|t| track_key(s(t.get("artist")), s(t.get("title")))).collect();
     // every liked track (the client sends all of them in "favoriteAll"): the stream never offers them as new
     let all_liked = arr("favoriteAll");
-    let liked_loose: HashSet<String> = favorites.iter().chain(all_liked.iter()).map(|t| loose_key(s(t.get("artist")), s(t.get("title")))).collect();
+    let liked_loose: HashSet<String> = favorites
+        .iter()
+        .chain(all_liked.iter())
+        .flat_map(|t| {
+            let a = s(t.get("artist"));
+            let ti = s(t.get("title"));
+            [loose_key(a, ti), rank::nkey(a, ti)]
+        })
+        .collect();
     let liked_ids: HashSet<String> = favorites.iter().chain(all_liked.iter()).map(|t| s(t.get("id")).to_lowercase()).filter(|i| !i.is_empty()).collect();
     let is_liked = |t: &Value| -> bool {
-        liked_ids.contains(&s(t.get("id")).to_lowercase()) || liked_loose.contains(&loose_key(s(t.get("artist")), s(t.get("title"))))
+        let a = s(t.get("artist"));
+        let ti = s(t.get("title"));
+        liked_ids.contains(&s(t.get("id")).to_lowercase())
+            || liked_loose.contains(&loose_key(a, ti))
+            || liked_loose.contains(&rank::nkey(a, ti))
     };
-    let recent_artists: HashSet<String> = list("/recentArtists").iter().map(|a| norm(a)).collect();
+    let recent_artists: HashSet<String> = list("/recentArtists")
+        .iter()
+        .map(|a| rank::first_artist_norm(a))
+        .filter(|a| !a.is_empty())
+        .collect();
 
     // What the listener taught the stream with their own reactions (computed in the app, see waveLearnPayload):
     // how much they like each artist, how close each artist's sound is to what fits now, which seeds fit now,
-    // how often to try something new, and the track that is playing now.
+    // how often to try something new, recent positive session tracks, per-track skip penalties, and what plays now.
     let learn = body.get("learn").cloned().unwrap_or(Value::Null);
-    let num_map = |p: &str| -> std::collections::HashMap<String, f64> {
+    let num_map = |p: &str| -> HashMap<String, f64> {
         learn
             .pointer(p)
             .and_then(Value::as_object)
-            .map(|o| o.iter().map(|(k, v)| (norm(k), v.as_f64().unwrap_or(0.0))).collect())
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, v)| {
+                        let key = rank::first_artist_norm(k);
+                        let val = v.as_f64().filter(|x| x.is_finite())?;
+                        if key.is_empty() { None } else { Some((key, val)) }
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let affinity = num_map("/artist");
     let sound = num_map("/sound");
-    let seed_boost: std::collections::HashMap<String, f64> = learn
+    let track_neg = parse_track_neg(&learn);
+    let seed_boost: HashMap<String, f64> = learn
         .pointer("/seedBoost")
         .and_then(Value::as_object)
         .map(|o| {
             o.iter()
-                .map(|(k, v)| {
+                .filter_map(|(k, v)| {
+                    let val = v.as_f64().filter(|x| x.is_finite())?;
                     let mut it = k.splitn(2, "::");
-                    (format!("{}::{}", norm(it.next().unwrap_or("")), norm(it.next().unwrap_or(""))), v.as_f64().unwrap_or(1.0))
+                    Some((
+                        rank::nkey(it.next().unwrap_or(""), it.next().unwrap_or("")),
+                        val.clamp(0.2, 2.5),
+                    ))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let explore_rate = learn.get("exploreRate").and_then(Value::as_f64).unwrap_or(0.1).clamp(0.0, 0.4);
+    let explore_rate = learn
+        .get("exploreRate")
+        .and_then(Value::as_f64)
+        .filter(|x| x.is_finite())
+        .unwrap_or(0.1)
+        .clamp(0.0, 0.4);
     let aff_of = |a: &str| -> f64 { affinity.get(a).copied().unwrap_or(0.0) };
 
     // Seeds: everything the listener liked (newer likes count more), what they were just given a like for, and a little of the recent history.
@@ -382,22 +527,33 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
     let mut weights: Vec<(usize, f64)> = Vec::new();
     let mut seen_seed = HashSet::new();
     let mut push_seed = |t: &Value, w: f64, seeds: &mut Vec<Value>, weights: &mut Vec<(usize, f64)>| {
-        let a = norm(s(t.get("artist")).split([',', '&', ';']).next().unwrap_or(""));
-        if a.is_empty() || avoid_artists.contains(&a) || s(t.get("platform")) == "local" || aff_of(&a) < -3.0 {
+        let a = rank::first_artist_norm(s(t.get("artist")));
+        if a.is_empty() || avoid_artists.contains(&a) || s(t.get("platform")) == "local" || aff_of(&a) <= rank::ARTIST_BAN_THRESHOLD {
             return;
         }
-        if !seen_seed.insert(track_key(s(t.get("artist")), s(t.get("title")))) {
+        if !seen_seed.insert(rank::nkey(s(t.get("artist")), s(t.get("title")))) {
             return;
         }
         // one artist with many likes must not take over the stream: each further seed of the same artist weighs less
-        let n_same = seeds.iter().filter(|x| norm(s(x.get("artist")).split([',', '&', ';']).next().unwrap_or("")) == a).count() as f64;
-        let fits_now = seed_boost.get(&track_key(s(t.get("artist")), s(t.get("title")))).copied().unwrap_or(1.0);
+        let n_same = seeds.iter().filter(|x| rank::first_artist_norm(s(x.get("artist"))) == a).count() as f64;
+        let fits_now = seed_boost
+            .get(&rank::nkey(s(t.get("artist")), s(t.get("title"))))
+            .copied()
+            .unwrap_or(1.0);
         let liking = (1.0 + 0.2 * aff_of(&a)).clamp(0.2, 3.0);
         seeds.push(t.clone());
         weights.push((seeds.len() - 1, w * fits_now * liking / (1.0 + n_same * 0.7)));
     };
     for t in &liked_now {
         push_seed(t, 6.0, &mut seeds, &mut weights);
+    }
+    for (i, t) in explicit_seeds.iter().enumerate() {
+        let w = t
+            .get("weight")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| 1.5 + 2.5 / (1.0 + i as f64 * 0.12))
+            .clamp(0.2, 8.0);
+        push_seed(t, w, &mut seeds, &mut weights);
     }
     for (i, t) in favorites.iter().enumerate() {
         push_seed(t, 1.0 + 2.0 / (1.0 + i as f64 * 0.08), &mut seeds, &mut weights);
@@ -415,95 +571,186 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
     let own = own_texts.len();
     let dominant: u8 = (1..9u8).find(|k| own >= 3 && counts[*k as usize] * 10 >= own * 7).unwrap_or(0);
 
-    // The radios of three seeds are the taste part of the stream.
-    let mut picked: Vec<usize> = Vec::new();
+    // Up to 6 distinct-artist radio slots: nowPlaying, up to 2 recent session tracks, likedNow, then weighted seeds.
+    let mut slots: Vec<(f64, Value)> = Vec::new();
+    let mut used_slot_artists: HashSet<String> = HashSet::new();
+
+    if let Some(np) = learn.get("nowPlaying").filter(|n| is_youtube_id(s(n.get("id")))) {
+        let a = rank::first_artist_norm(s(np.get("artist")));
+        if a.is_empty() || (!avoid_artists.contains(&a) && aff_of(&a) > rank::ARTIST_BAN_THRESHOLD) {
+            if !a.is_empty() {
+                used_slot_artists.insert(a);
+            }
+            slots.push((1.0, np.clone()));
+        }
+    }
+
+    let session_items: Vec<Value> = learn
+        .get("session")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut session_added = 0usize;
+    for st in &session_items {
+        if slots.len() >= 6 || session_added >= 2 {
+            break;
+        }
+        let artist = s(st.get("artist"));
+        let title = s(st.get("title"));
+        let a = rank::first_artist_norm(artist);
+        if a.is_empty() || title.is_empty() || avoid_artists.contains(&a) || aff_of(&a) <= rank::ARTIST_BAN_THRESHOLD {
+            continue;
+        }
+        if used_slot_artists.insert(a) {
+            slots.push((0.9, st.clone()));
+            session_added += 1;
+        }
+    }
+
+    for lt in &liked_now {
+        if slots.len() >= 6 {
+            break;
+        }
+        let artist = s(lt.get("artist"));
+        let title = s(lt.get("title"));
+        let a = rank::first_artist_norm(artist);
+        if a.is_empty() || title.is_empty() || avoid_artists.contains(&a) || aff_of(&a) <= rank::ARTIST_BAN_THRESHOLD {
+            continue;
+        }
+        if used_slot_artists.insert(a) {
+            slots.push((1.0, lt.clone()));
+        }
+    }
+
     {
-        let mut used_artists = HashSet::new();
+        let max_seed_w = weights.iter().map(|x| x.1).fold(0.0_f64, f64::max).max(1e-6);
         let mut pool = weights.clone();
-        while picked.len() < 3 && !pool.is_empty() {
-            let i = pick_weighted(&mut rng, &pool, 1)[0];
-            pool.retain(|x| x.0 != i);
-            let a = norm(s(seeds[i].get("artist")).split([',', '&', ';']).next().unwrap_or(""));
-            if used_artists.insert(a) {
-                picked.push(i);
+        while slots.len() < 6 && !pool.is_empty() {
+            let idx = pick_weighted(&mut rng, &pool, 1)[0];
+            let w = pool.iter().find(|x| x.0 == idx).map(|x| x.1).unwrap_or(1.0);
+            pool.retain(|x| x.0 != idx);
+            let a = rank::first_artist_norm(s(seeds[idx].get("artist")));
+            if !a.is_empty() && used_slot_artists.insert(a) {
+                let norm_w = (w / max_seed_w).clamp(0.4, 1.0);
+                slots.push((norm_w, seeds[idx].clone()));
             }
         }
     }
-    let mut radio_ids: Vec<String> = Vec::new();
-    for i in &picked {
-        let t = &seeds[*i];
-        let id = s(t.get("id"));
-        if is_youtube_id(id) {
-            radio_ids.push(id.to_string());
-        } else if let Some(v) = ytm::find_video_id_len(ctx, s(t.get("artist")), s(t.get("title")), t.get("duration").and_then(Value::as_f64).unwrap_or(0.0)).await {
-            radio_ids.push(v);
-        }
-    }
-    if let Some(np) = learn.get("nowPlaying").map(|n| s(n.get("id")).to_string()).filter(|i| is_youtube_id(i)) {
-        if !radio_ids.contains(&np) {
-            radio_ids.insert(0, np);
-            radio_ids.truncate(3);
-        }
-    }
-    let mut radios: Vec<Vec<Value>> = Vec::new();
-    {
-        let (i0, i1, i2) = (
-            radio_ids.first().cloned().unwrap_or_default(),
-            radio_ids.get(1).cloned().unwrap_or_default(),
-            radio_ids.get(2).cloned().unwrap_or_default(),
-        );
-        let (a, b, c) = tokio::join!(ytm::yt_radio(ctx, &i0), ytm::yt_radio(ctx, &i1), ytm::yt_radio(ctx, &i2));
-        radios.extend([a, b, c]);
-    }
+
+    // Resolve up to 6 seed video IDs in parallel, then fetch their YouTube Music radios in parallel.
+    let (id0, id1, id2, id3, id4, id5) = tokio::join!(
+        seed_video_id(ctx, slots.first().map(|(_, t)| t)),
+        seed_video_id(ctx, slots.get(1).map(|(_, t)| t)),
+        seed_video_id(ctx, slots.get(2).map(|(_, t)| t)),
+        seed_video_id(ctx, slots.get(3).map(|(_, t)| t)),
+        seed_video_id(ctx, slots.get(4).map(|(_, t)| t)),
+        seed_video_id(ctx, slots.get(5).map(|(_, t)| t)),
+    );
+    let mut seen_vid: HashSet<String> = HashSet::new();
+    let resolved_ids: [String; 6] = [id0, id1, id2, id3, id4, id5].map(|opt| match opt {
+        Some(v) if !v.is_empty() && seen_vid.insert(v.clone()) => v,
+        _ => String::new(),
+    });
+    let (r0, r1, r2, r3, r4, r5) = tokio::join!(
+        ytm::yt_radio(ctx, &resolved_ids[0]),
+        ytm::yt_radio(ctx, &resolved_ids[1]),
+        ytm::yt_radio(ctx, &resolved_ids[2]),
+        ytm::yt_radio(ctx, &resolved_ids[3]),
+        ytm::yt_radio(ctx, &resolved_ids[4]),
+        ytm::yt_radio(ctx, &resolved_ids[5]),
+    );
+    let raw_radios: [(f64, Vec<Value>); 6] = [
+        (slots.first().map_or(0.5, |(w, _)| *w), r0),
+        (slots.get(1).map_or(0.5, |(w, _)| *w), r1),
+        (slots.get(2).map_or(0.5, |(w, _)| *w), r2),
+        (slots.get(3).map_or(0.5, |(w, _)| *w), r3),
+        (slots.get(4).map_or(0.5, |(w, _)| *w), r4),
+        (slots.get(5).map_or(0.5, |(w, _)| *w), r5),
+    ];
     let popular = familiarity == "popular";
 
-    // How many of the radios agree on an artist is the strongest sign that the artist fits.
-    let mut artist_hits: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for r in &radios {
+    // How many of the radios agree on an artist is a strong signal that the artist fits.
+    let mut artist_hits: HashMap<String, usize> = HashMap::new();
+    for (_, r) in &raw_radios {
         let mut once = HashSet::new();
         for t in r {
-            let a = norm(s(t.get("artist")).split([',', '&', ';']).next().unwrap_or(""));
-            if once.insert(a.clone()) {
+            let a = rank::first_artist_norm(s(t.get("artist")));
+            if !a.is_empty() && once.insert(a.clone()) {
                 *artist_hits.entry(a).or_insert(0) += 1;
             }
         }
     }
-    let mut scored: Vec<(f64, Value)> = Vec::new();
-    for r in radios {
-        let n = r.len().max(1) as f64;
-        for (pos, t) in r.into_iter().enumerate() {
-            let a = norm(s(t.get("artist")).split([',', '&', ';']).next().unwrap_or(""));
-            let key = track_key(s(t.get("artist")), s(t.get("title")));
-            if avoid_ids.contains(&s(t.get("id")).to_lowercase()) || avoid_artists.contains(&a) || avoid_keys.contains(&key) || known.contains(&a) {
-                continue;
-            }
-            // tracks the listener already liked are not "new"; the "Favourite" character mixes them in separately
-            if favorite_keys.contains(&key) || is_liked(&t) {
-                continue;
-            }
-            let text_all = format!("{} {}", s(t.get("title")), s(t.get("artist")));
-            let cyr = has_cyrillic(&text_all);
-            if (language == "russian" && !cyr) || (language == "foreign" && cyr) {
-                continue;
-            }
-            let mut score = 1.0 - pos as f64 / n * 0.4 + (rng.next() % 1000) as f64 / 1000.0 * 1.1;
-            score += 0.9 * (*artist_hits.get(&a).unwrap_or(&1) as f64 - 1.0);
-            if popular {
-                score += (views_of(&t).max(1.0).log10() - 5.0).max(0.0) * 0.5;
-            }
-            if language.is_empty() && dominant != 0 && script_of(&text_all) != dominant {
-                score -= 1.6;
-            }
-            let af = aff_of(&a);
-            if af < -4.0 {
-                continue;
-            }
-            score += 0.45 * af.clamp(-4.0, 4.0) + 0.9 * sound.get(&a).copied().unwrap_or(0.0);
-            scored.push((score, t));
+
+    let filtered_radios: Vec<(f64, Vec<Value>)> = raw_radios
+        .into_iter()
+        .map(|(w, r)| {
+            let kept: Vec<Value> = r
+                .into_iter()
+                .filter(|t| {
+                    let art = s(t.get("artist"));
+                    let ti = s(t.get("title"));
+                    let a = rank::first_artist_norm(art);
+                    let artist_blocked = avoid_artists.contains(&a)
+                        || art.split([',', '&', ';']).any(|p| avoid_artists.contains(&rank::first_artist_norm(p)));
+                    let key = track_key(art, ti);
+                    let lkey = loose_key(art, ti);
+                    let nk = rank::nkey(art, ti);
+                    if avoid_ids.contains(&s(t.get("id")).to_lowercase())
+                        || artist_blocked
+                        || avoid_keys.contains(&key)
+                        || avoid_keys.contains(&lkey)
+                        || avoid_keys.contains(&nk)
+                        || known.contains(&a)
+                    {
+                        return false;
+                    }
+                    // tracks the listener already liked are not "new"; the "Favourite" character keeps them available
+                    if familiarity != "favorite" && (favorite_keys.contains(&key) || is_liked(t)) {
+                        return false;
+                    }
+                    let text_all = format!("{ti} {art}");
+                    let cyr = has_cyrillic(&text_all);
+                    if (language == "russian" && !cyr) || (language == "foreign" && cyr) {
+                        return false;
+                    }
+                    true
+                })
+                .collect();
+            (w, kept)
+        })
+        .collect();
+
+    let seed_titles: Vec<&str> = seeds
+        .iter()
+        .take(40)
+        .map(|t| s(t.get("title")))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let allow_alt = rank::allow_alt_from_seeds(&seed_titles);
+
+    let signals = rank::Signals {
+        affinity: &affinity,
+        sound: &sound,
+        track_neg: &track_neg,
+        artist_hits: &artist_hits,
+        dominant,
+        language: &language,
+        popular,
+        allow_alt,
+    };
+
+    let cands = rank::merge_radios(&filtered_radios);
+    let mut scored: Vec<(f64, rank::Cand)> = Vec::with_capacity(cands.len());
+    for c in cands {
+        let text_all = format!("{} {}", s(c.track.get("title")), s(c.track.get("artist")));
+        let noise = (rng.next() % 1000) as f64 / 1000.0 * 0.35;
+        if let Some(sc) = rank::score(&c, &signals, noise, views_of(&c.track), script_of(&text_all)) {
+            scored.push((sc, c));
         }
     }
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    let mut taste: Vec<Value> = scored.into_iter().map(|x| x.1).collect();
+    let mut taste: Vec<Value> = rank::diversify(scored, 120).into_iter().map(|c| c.track).collect();
+    let mut taste_scored = !taste.is_empty();
 
     // Nothing from YouTube (offline, no likes): artist radios on Deezer, then the country chart.
     let mut chart: Vec<Value> = Vec::new();
@@ -524,10 +771,13 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
             taste = chart.clone();
             rng.shuffle(&mut taste);
         }
-    } else if seeds.len() < 3 {
+    } else if seeds.len() < 3 && !no_chart {
         // a new listener: the chart of the country is part of the stream
         chart = ytm::yt_chart(ctx, &region).await.1;
         let mut c = chart.clone();
+        if !allow_alt {
+            c.retain(|t| rank::alt_version(s(t.get("title"))) != rank::Alt::Strong);
+        }
         rng.shuffle(&mut c);
         taste.extend(c.into_iter().take(15));
     }
@@ -541,6 +791,7 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
     if taste.is_empty() && themed.is_empty() {
         taste = ytm::deezer_chart(ctx, 60).await;
         rng.shuffle(&mut taste);
+        taste_scored = false;
     }
     let instrumental = language == "instrumental";
 
@@ -556,10 +807,36 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
             .take(20)
             .map(|v| s(Some(v)).to_string())
             .collect();
-        if let Some(order) = crate::ai::rerank(ctx, ai, &liked, &disliked, &head, &settings).await {
+        let mut session_ctx: Vec<String> = Vec::new();
+        if let Some(np) = learn.get("nowPlaying") {
+            let a = s(np.get("artist")).trim();
+            let ti = s(np.get("title")).trim();
+            if !a.is_empty() && !ti.is_empty() {
+                session_ctx.push(format!("{a} - {ti}"));
+            }
+        }
+        for st in &session_items {
+            if session_ctx.len() >= 5 {
+                break;
+            }
+            let a = s(st.get("artist")).trim();
+            let ti = s(st.get("title")).trim();
+            if !a.is_empty() && !ti.is_empty() {
+                let label = format!("{a} - {ti}");
+                if !session_ctx.contains(&label) {
+                    session_ctx.push(label);
+                }
+            }
+        }
+        if let Some((order, dropped)) = crate::ai::rerank(ctx, ai, &liked, &disliked, &session_ctx, &head, &settings).await {
             let mut reordered: Vec<Value> = order.iter().filter_map(|i| head.get(*i).cloned()).collect();
             let used: HashSet<usize> = order.into_iter().collect();
-            reordered.extend(head.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, t)| t.clone()));
+            reordered.extend(
+                head.iter()
+                    .enumerate()
+                    .filter(|(i, _)| !used.contains(i) && !dropped.contains(i))
+                    .map(|(_, t)| t.clone()),
+            );
             reordered.extend(taste.iter().skip(40).cloned());
             taste = reordered;
         }
@@ -567,14 +844,14 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
 
     // Discovery: artists the listener does not know yet. How often they come is learned from the reactions to earlier new tracks
     // (explore_rate); the best new candidates are the ones the radios of the listener's own music suggest, the country chart comes after them.
-    let seed_artists: HashSet<String> = seeds.iter().map(|t| norm(s(t.get("artist")).split([',', '&', ';']).next().unwrap_or(""))).collect();
+    let seed_artists: HashSet<String> = seeds.iter().map(|t| rank::first_artist_norm(s(t.get("artist")))).collect();
     let familiar: HashSet<String> = list("/knownArtists")
         .iter()
-        .map(|a| norm(a))
+        .map(|a| rank::first_artist_norm(a))
         .chain(affinity.keys().cloned())
         .chain(seed_artists.iter().cloned())
         .collect();
-    let first_artist = |t: &Value| norm(s(t.get("artist")).split([',', '&', ';']).next().unwrap_or(""));
+    let first_artist = |t: &Value| rank::first_artist_norm(s(t.get("artist")));
     // The best half of the radio candidates is the usual stream (new artists there are close to the listener's taste anyway);
     // from the weaker half, the artists the listener has never played are kept apart as the "something new" pool.
     let (taste, taste_new): (Vec<Value>, Vec<Value>) = if familiarity == "unknown" {
@@ -587,7 +864,7 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
         head.extend(tail_known);
         (head, tail_new)
     };
-    let mut explore: Vec<Value> = if familiarity == "favorite" || instrumental {
+    let mut explore: Vec<Value> = if familiarity == "favorite" || instrumental || (no_chart && !taste.is_empty()) {
         Vec::new()
     } else {
         if chart.is_empty() {
@@ -607,33 +884,62 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
     let mut out: Vec<Value> = Vec::new();
     let mut deferred: Vec<Value> = Vec::new();
     let mut seen = HashSet::new();
-    let mut per_artist: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut per_artist: HashMap<String, usize> = HashMap::new();
+    let has_themed = !themed.is_empty();
     let (mut ti, mut hi) = (taste.into_iter(), themed.into_iter());
-    let themed_only = instrumental || seeds.is_empty() && chart.is_empty();
+    let themed_only = instrumental || (seeds.is_empty() && chart.is_empty() && has_themed);
     let mut turn = 0usize;
     loop {
         if out.len() >= limit + 6 {
             break;
         }
         // With a mood or activity set, every second track comes from the themed pool.
-        let from_themed = themed_only || turn % 2 == 1;
+        let from_themed = themed_only || (has_themed && turn.is_multiple_of(2));
         let from_explore = !themed_only && (rng.next() % 10_000) as f64 / 10_000.0 < explore_rate;
         turn += 1;
         let next = if from_explore {
-            ei.next().map(|t| (t, true)).or_else(|| hi.next().map(|t| (t, false))).or_else(|| ti.next().map(|t| (t, false)))
+            ei.next()
+                .map(|t| (t, true, false))
+                .or_else(|| hi.next().map(|t| (t, false, false)))
+                .or_else(|| ti.next().map(|t| (t, false, taste_scored)))
         } else if from_themed {
-            hi.next().or_else(|| ti.next()).map(|t| (t, false))
+            hi.next()
+                .map(|t| (t, false, false))
+                .or_else(|| if instrumental { None } else { ti.next().map(|t| (t, false, taste_scored)) })
+                .or_else(|| if instrumental { None } else { ei.next().map(|t| (t, true, false)) })
         } else {
-            ti.next().or_else(|| hi.next()).or_else(|| ei.next()).map(|t| (t, false))
+            ti.next()
+                .map(|t| (t, false, taste_scored))
+                .or_else(|| hi.next().map(|t| (t, false, false)))
+                .or_else(|| ei.next().map(|t| (t, true, false)))
         };
-        let Some((mut t, is_new)) = next else { break };
+        let Some((mut t, is_new, is_scored)) = next else { break };
         // a track offered as something new is marked, so that the reaction to it teaches how often to try new music
         if is_new {
             t["waveNew"] = json!(true);
         }
         let (title, artist) = (s(t.get("title")).to_string(), s(t.get("artist")).to_string());
         let a = norm(&artist);
-        if avoid_ids.contains(&s(t.get("id")).to_lowercase()) || avoid_artists.contains(&a) || known.contains(&a) || avoid_keys.contains(&track_key(&artist, &title)) {
+        let first = rank::first_artist_norm(&artist);
+        let artist_blocked = avoid_artists.contains(&a)
+            || avoid_artists.contains(&first)
+            || artist.split([',', '&', ';']).any(|p| avoid_artists.contains(&rank::first_artist_norm(p)));
+        let lkey = loose_key(&artist, &title);
+        let nk = rank::nkey(&artist, &title);
+        if avoid_ids.contains(&s(t.get("id")).to_lowercase())
+            || artist_blocked
+            || known.contains(&a)
+            || known.contains(&first)
+            || avoid_keys.contains(&track_key(&artist, &title))
+            || avoid_keys.contains(&lkey)
+            || avoid_keys.contains(&nk)
+        {
+            continue;
+        }
+        if track_neg.get(&nk).copied().unwrap_or(0.0) <= -3.5 {
+            continue;
+        }
+        if !is_scored && !allow_alt && rank::alt_version(&title) == rank::Alt::Strong {
             continue;
         }
         if familiarity != "favorite" && is_liked(&t) {
@@ -643,10 +949,9 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
         if (language == "russian" && !cyr) || (language == "foreign" && cyr) {
             continue;
         }
-        if !seen.insert(format!("{a}:{}", norm(&title))) {
+        if !seen.insert(format!("{a}:{}", norm(&title))) || (!nk.ends_with("::") && !seen.insert(nk)) {
             continue;
         }
-        let first = norm(artist.split([',', '&', ';']).next().unwrap_or(""));
         // the artist of the last few tracks is held back; if there is not enough other music, these tracks come last
         if recent_artists.contains(&first) {
             deferred.push(t);
@@ -664,7 +969,7 @@ pub async fn recommend(ctx: &Arc<Ctx>, body: &Value, limit: usize) -> Vec<Value>
         if out.len() >= limit + 6 {
             break;
         }
-        let first = norm(s(t.get("artist")).split([',', '&', ';']).next().unwrap_or(""));
+        let first = rank::first_artist_norm(s(t.get("artist")));
         let n = per_artist.entry(first).or_insert(0);
         if *n >= 2 {
             continue;
@@ -689,5 +994,33 @@ mod tests {
         assert_eq!(keyword(&json!({ "activity": "evening" }), true).as_deref(), Some("вечерняя музыка"));
         assert_eq!(keyword(&json!({ "activity": "night" }), true).as_deref(), Some("ночной драйв"));
         assert_eq!(keyword(&json!({ "activity": "night" }), false).as_deref(), Some("late night drive"));
+    }
+
+    #[test]
+    fn loose_key_matches_normalized_client_avoid_keys() {
+        assert_eq!(
+            loose_key("owar1 & соня лирика", "Нет сердца (Official Audio)"),
+            format!("{}::{}", norm("owar1"), norm("нет сердца"))
+        );
+        assert_eq!(
+            loose_key("Artist, Guest", "Song Title [prod. beat] feat. Someone"),
+            format!("{}::{}", norm("artist"), norm("song title"))
+        );
+        assert_eq!(script_of("слезы ханой город шалаф"), 1);
+    }
+
+    #[test]
+    fn parse_track_neg_normalizes_keys_with_nkey() {
+        let learn = json!({
+            "trackNeg": {
+                "Ёлка::Прованс (Official Video)": -2.5,
+                "Artist::Positive": 1.5,
+                "BadArtist::Skipped Track": -4.0
+            }
+        });
+        let parsed = parse_track_neg(&learn);
+        assert_eq!(parsed.get(&rank::nkey("елка", "прованс")), Some(&-2.5));
+        assert_eq!(parsed.get(&rank::nkey("BadArtist", "Skipped Track")), Some(&-4.0));
+        assert!(!parsed.contains_key(&rank::nkey("Artist", "Positive")));
     }
 }

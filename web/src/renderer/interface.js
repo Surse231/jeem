@@ -80,13 +80,13 @@
     window.addEventListener('jeem:langchange',render);
     const view = q('#view-settings');
     const watch = new MutationObserver(() => {
-      if (!view.classList.contains('active') || section.classList.contains('cat-hidden')) cancel();
+      if ((view && !view.classList.contains('active')) || section.classList.contains('cat-hidden')) cancel();
     });
-    for (const el of [view,section]) watch.observe(el,{attributes:true,attributeFilter:['class']});
+    for (const el of [view,section]) if (el) watch.observe(el,{attributes:true,attributeFilter:['class']});
     window.JeemUI.cancelPreview = () => {
       if (!apply.hidden && !q('dialog[open], .modal-backdrop:not(.hidden), .m3-dropdown.open')) {
         cancel();
-        cards.querySelector('[aria-pressed=true]').focus();
+        cards.querySelector('[aria-pressed="true"], [aria-pressed=true]')?.focus();
         return true;
       }
     };
@@ -100,6 +100,7 @@
     const width = () => document.body.clientWidth || innerWidth;
     const limit = () => width() < 980 ? Math.min(420,width()-16) : Math.min(420,width()-684);
     function resize(value,save = false) {
+      if (!Number.isFinite(value)) return;
       const w = Math.round(Math.max(260, Math.min(limit(),value)));
       panel.style.setProperty('--right-panel-width',w+'px');
       edge.setAttribute('aria-valuenow',w);
@@ -128,7 +129,9 @@
     edge.onpointerdown = e => {
       if (e.button || drag) return;
       edge.setPointerCapture(e.pointerId);
-      drag = {id:e.pointerId,x:e.clientX,w:panel.offsetWidth,scale:panel.offsetWidth / panel.getBoundingClientRect().width};
+      const rectW = panel.getBoundingClientRect().width;
+      const scale = rectW > 0 && panel.offsetWidth > 0 ? panel.offsetWidth / rectW : 1;
+      drag = {id:e.pointerId,x:e.clientX,w:panel.offsetWidth || 300,scale};
       document.body.classList.add('is-resizing-panel');
       e.preventDefault();
     };
@@ -174,7 +177,9 @@
   function edit(mode,id) {
     const data = readFolders();
     const current = data.folders.find(f => f.id === id);
+    if ((mode === 'delete' || mode === 'rename') && !current) return;
     if (q('.ui-dialog[open]')) return;
+    window.__jeemClearOrphanedOverlays?.();
     const dialog = node('dialog','ui-dialog');
     dialog.translate = false;
     const form = node('form','');
@@ -238,18 +243,23 @@
     const plural = new Intl.PluralRules('ru').select(n);
     return n+' '+tr(({one:'трек',few:'трека',many:'треков'})[plural],n === 1 ? 'track':'tracks');
   }
+  const VALID_LIB_SORTS = ['recent','name','tracks','duration'];
   function playlists(api) {
     library = () => playlists(api);
     const list = q('#playlists-page-list');
+    if (!list) return;
     list.translate = false;
+    window.__jeemClearOrphanedOverlays?.();
     const search = q('#playlists-page-search');
-    const term = normalize(search.value);
+    const term = normalize(search ? search.value : '');
     const {folders,links} = readFolders();
     const current = folders.find(f => f.id === folder);
     if (!current) folder = '';
     const grid = localStorage.getItem('jeem_playlist_view') !== 'list';
-    const sort = localStorage.getItem('jeem_playlist_sort');
-    const go = id => { folder = id; search.value = ''; library(); };
+    const rawSort = localStorage.getItem('jeem_playlist_sort');
+    const libSort = localStorage.getItem('jeem_playlist_lib_sort');
+    const sort = VALID_LIB_SORTS.includes(rawSort) ? rawSort : (VALID_LIB_SORTS.includes(libSort) ? libSort : 'recent');
+    const go = id => { folder = id; if (search) search.value = ''; library(); };
     let tools = q('.ui-library-tools');
     if (!tools) {
       tools = node('div','ui-library-tools');
@@ -262,7 +272,12 @@
     const order = node('select','ui-button');
     order.setAttribute('aria-label',tr('Сортировка','Sort'));
     for (const [k,label] of Object.entries({recent:tr('Недавние','Recent'),name:tr('Название','Name'),tracks:tr('Число треков','Tracks'),duration:tr('Длительность','Duration')})) order.add(new Option(label,k,false,k===sort));
-    order.onchange = () => { localStorage.setItem('jeem_playlist_sort',order.value); library(); q('.ui-library-tools select').focus(); };
+    order.onchange = () => {
+      localStorage.setItem('jeem_playlist_lib_sort', order.value);
+      localStorage.setItem('jeem_playlist_sort', order.value);
+      library();
+      q('.ui-library-tools select')?.focus();
+    };
     tools.append(order,button(grid ? tr('Список','List') : tr('Сетка','Grid'),() => {
       localStorage.setItem('jeem_playlist_view',grid ? 'list':'grid');
       library();

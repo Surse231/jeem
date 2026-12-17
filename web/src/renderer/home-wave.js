@@ -58,21 +58,38 @@
     return 'night';
   }
 
+  function safeCoverUrl(raw) {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (typeof window.jeemSafeImageUrl === 'function') {
+      return window.jeemSafeImageUrl(trimmed);
+    }
+    if (/[\u0000-\u001f\u007f]/.test(trimmed)) return '';
+    if (/^(?:file|javascript|vbscript):/i.test(trimmed)) return '';
+    if (trimmed.startsWith('\\\\') || trimmed.startsWith('//\\')) return '';
+    if (trimmed.startsWith('data:')) {
+      return /^data:image\/(png|jpe?g|webp|gif|avif|bmp);base64,[a-z0-9+/=\s]+$/i.test(trimmed) ? trimmed : '';
+    }
+    if (/^\/(?:__ipc\/|api\/(?!image-proxy(?:\?|$)))/i.test(trimmed)) return '';
+    return trimmed;
+  }
+
   function thumbUrlOf(track) {
     if (!track) return '';
     const b = bridge();
     if (b && typeof b.getTrackThumb === 'function') {
-      const u = b.getTrackThumb(track);
+      const u = safeCoverUrl(b.getTrackThumb(track));
       if (u) return u;
     }
-    return track.thumbnail || track.cover || track.image || track.localThumbnail || '';
+    return safeCoverUrl(track.thumbnail || track.cover || track.image || track.localThumbnail || '');
   }
 
   function coverListOf(track) {
     const b = bridge();
     if (b && typeof b.getCoverCandidates === 'function') {
       const arr = b.getCoverCandidates(track);
-      if (Array.isArray(arr) && arr.length) return arr.filter(Boolean);
+      if (Array.isArray(arr) && arr.length) return arr.map(safeCoverUrl).filter(Boolean);
     }
     const single = thumbUrlOf(track);
     return single ? [single] : [];
@@ -192,6 +209,7 @@
   }
 
   let period, lang, busy = false, retune = false;
+  let waveStartGen = 0, waveStartAbort = null;
   let trending = [];
   let mixes = [[],[],[]], recent = [], related = [], releases = [], playlists = [];
   const mixSessions = [null,null,null];
@@ -237,12 +255,39 @@
     });
     syncPlayState();
   }
-  function drawer(open) {
-    $('#hw-options').hidden = !open;
+  function drawer(open, anchor) {
+    const box = $('#hw-options');
+    box.hidden = !open;
     $('#hw-tune').setAttribute('aria-expanded', String(open));
     if (open) {
-      const box = $('#hw-options');
-      box.style.maxHeight = Math.max(145, innerHeight - box.getBoundingClientRect().top - 100) + 'px';
+      const vpH = typeof innerHeight === 'number' ? innerHeight : (window.innerHeight || 800);
+      const introRect = anchor ? $('.hw-intro')?.getBoundingClientRect() : null;
+      if (anchor && introRect && introRect.width > 0) {
+        box.style.left = '0px';
+        box.style.top = '0px';
+        box.style.maxHeight = '';
+        const boxW = box.offsetWidth || Math.min(456, introRect.width);
+        const boxH = box.scrollHeight || box.offsetHeight || 288;
+        const maxLeft = Math.max(0, introRect.width - boxW);
+        const left = Math.round(Math.max(0, Math.min(maxLeft, anchor.clientX - introRect.left - boxW / 2)));
+        const availBottom = vpH - 100;
+        let top = Math.round(Math.max(8, Math.min(introRect.height - 16, anchor.clientY - introRect.top + 14)));
+        if (introRect.top + top + boxH > availBottom) {
+          top = Math.max(8, Math.min(top, Math.round(availBottom - introRect.top - boxH)));
+        }
+        box.style.left = `clamp(0px, ${left}px, calc(100% - ${boxW}px))`;
+        box.style.top = top + 'px';
+      } else {
+        box.style.left = '';
+        box.style.top = '';
+      }
+      box.style.maxHeight = Math.max(145, vpH - box.getBoundingClientRect().top - 100) + 'px';
+      const moodGroup = box.querySelector?.('[data-group="mood"]')?.closest?.('fieldset');
+      if (moodGroup && box.clientHeight > 0 && moodGroup.offsetTop + moodGroup.offsetHeight > box.clientHeight) {
+        box.scrollTop = Math.max(0, moodGroup.offsetTop - 12);
+      } else {
+        box.scrollTop = 0;
+      }
     }
   }
   function setFilters(btn) {
@@ -252,6 +297,12 @@
       next[group] = next[group] === value ? '' : value;
     } else Object.keys(next).forEach(key => next[key] = '');
     bridge().saveWaveSettings(next);
+    waveStartGen++;
+    if (waveStartAbort) {
+      try { waveStartAbort.abort(); } catch {}
+      waveStartAbort = null;
+    }
+    if (busy) busy = false;
     retune = true;
     syncSettings();
   }
@@ -279,11 +330,15 @@
   }
   function shelf(id, html, title = label(id), actions = '') {
     const node = $('#hw-' + id);
+    if (!node) return;
     if (!html) { node.replaceChildren(); node.hidden = true; return; }
+    const prevScroller = node.querySelector?.('.hw-scroll');
+    const prevLeft = prevScroller ? prevScroller.scrollLeft : 0;
     const arrows = button('prev',tr('Назад','Previous'),'prev') + button('next',tr('Далее','Next'),'next');
     node.innerHTML = `<header><h2>${esc(title)}</h2>${actions}<span class="hw-arrows">${arrows}</span></header><div class="hw-scroll">${html}</div>`;
     node.hidden = !visible(id);
     const row = node.lastElementChild;
+    if (row && prevLeft > 0) row.scrollLeft = prevLeft;
     const nav = node.querySelector('.hw-arrows');
     const sync = () => {
       nav.hidden = row.scrollWidth <= row.clientWidth + 1;
@@ -410,11 +465,14 @@
   }
 
   function renderReleases(list) {
-    releases = list.filter(r => !bridge().artistBlocked(r.artist));
-    shelf('releases', releases.map((r,i) => `<button class="hw-tile" data-act="release" data-i="${i}">
-      <span class="hw-art">${icon('note')}${r.cover?`<img loading="lazy" alt="" src="${esc(r.cover)}">`:''}
+    releases = (Array.isArray(list) ? list : []).filter(r => r && !bridge().artistBlocked(r.artist));
+    shelf('releases', releases.map((r,i) => {
+      const cover = safeCoverUrl(r.cover);
+      return `<button class="hw-tile" data-act="release" data-i="${i}">
+      <span class="hw-art">${icon('note')}${cover?`<img loading="lazy" alt="" src="${esc(cover)}">`:''}
       ${isFreshRelease(r)?`<b>${tr('Новое','New')}</b>`:''}</span>
-      <strong>${esc(r.title)}</strong><small>${esc(r.artist)}</small><small>${esc(formatReleaseDate(r))}</small></button>`).join(''));
+      <strong>${esc(r.title)}</strong><small>${esc(r.artist)}</small><small>${esc(formatReleaseDate(r))}</small></button>`;
+    }).join(''));
   }
 
   let seed = '', seedId = '', pending = false, trendingBusy = false;
@@ -427,7 +485,8 @@
     covers($('#hw-similar'),related);
   }
   function renderTrending() {
-    trending = unique(bridge().getTrendingCached(), 20);
+    const rawTrending = bridge()?.getTrendingCached?.();
+    trending = unique(Array.isArray(rawTrending) ? rawTrending : [], 20);
     const node = $('#hw-trending');
     if (!node) return;
     if (!trending.length) {
@@ -435,6 +494,8 @@
       node.hidden = true;
       return;
     }
+    const prevScroller = node.querySelector?.('.hw-scroll');
+    const prevLeft = prevScroller ? prevScroller.scrollLeft : 0;
     const b = bridge();
     const lead = trending[0];
     const rest = trending.slice(1);
@@ -480,6 +541,7 @@
     const row = node.querySelector('.hw-scroll');
     const nav = node.querySelector('.hw-arrows');
     if (row && nav) {
+      if (prevLeft > 0) row.scrollLeft = prevLeft;
       const sync = () => {
         nav.hidden = row.scrollWidth <= row.clientWidth + 1;
         nav.firstElementChild.disabled = row.scrollLeft <= 1;
@@ -565,16 +627,21 @@
     syncSettings();
     renderRecent();
     renderLibrary();
-    const day = new Date().toDateString();
+    const day = new Date(new Date().getTime() - 5 * 3600000).toDateString();
+    const epoch = b.tasteEpoch?.() || '';
     const profiles = {personal:{},discovery:{familiarity:'unknown'},time:{activity:period}};
     for (const [key,settings] of Object.entries(profiles)) {
       if (!visible('mixes')) break;
-      const signature = [day,state.region,key === 'time' ? period : ''].join('|');
+      const signature = key === 'time'
+        ? ['r2', day, state.region, period].join('|')
+        : ['r2', day, state.region, '', epoch].join('|');
       const cached = window.HomeCache.get('wave_'+key, 48*3600000);
+      const stale = Boolean(cached && cached.signature !== signature);
       if (cached?.signature === signature) sources[key] = cached.items;
+      else if (key !== 'time' && Array.isArray(cached?.items) && cached.items.length) sources[key] = cached.items;
       else if (key !== 'time' || !mixSessions[2]?.transition) sources[key] = [];
       if (key === 'time' && mixSessions[2]?.transition) continue;
-      if (sources[key].length && !force) continue;
+      if (sources[key].length && !stale && !force) continue;
       request(key,signature,() => b.fetchWaveTracks(24,{settings,unmixed:true,signal:AbortSignal.timeout(20000)}),tracks => {
         if (!tracks.length || (key === 'time' && settings.activity !== period)) return;
         sources[key] = tracks;
@@ -589,12 +656,20 @@
         trendingBusy = true;
         renderTrending();
         try {
-          await b.loadTrending(force);
-          return b.getTrendingCached();
+          if (typeof b.loadTrending === 'function') await b.loadTrending(force);
+          const next = b.getTrendingCached?.();
+          return Array.isArray(next) ? next : [];
+        } catch {
+          return Array.isArray(b.getTrendingCached?.()) ? b.getTrendingCached() : [];
         } finally {
           trendingBusy = false;
         }
-      },renderTrending,force);
+      },items => {
+        renderTrending();
+        if (force && (!Array.isArray(items) || !items.length)) {
+          b.showToast?.(tr('Не удалось загрузить чарт','Could not load chart'));
+        }
+      },force);
     }
     const artists = b.getListenedArtists();
     const cached = b.getCachedNewReleases(releaseOpts);
@@ -790,19 +865,34 @@
   }
   async function start() {
     const b = bridge();
-    if (busy) return;
-    if (!retune && b.getState().waveActive) return b.togglePlayPause();
+    if (!b) return;
+    if (!retune && !busy && b.getState().waveActive) return b.togglePlayPause();
+    if (busy && !retune) return;
+    const gen = ++waveStartGen;
+    if (waveStartAbort) {
+      try { waveStartAbort.abort(); } catch {}
+    }
+    const ac = typeof AbortController === 'function' ? new AbortController() : null;
+    waveStartAbort = ac;
     busy = true;
     syncPlayState();
     try {
       const active = Object.values(getSavedWaveSettings()).some(Boolean);
       const queue = unique([...sources.personal, ...b.getState().vibeTracks, ...mixes[0]],20);
-      if (!active && queue.length) play(queue,0,true);
-      else if (!await b.startWave()) return;
+      if (!active && queue.length) {
+        if (gen !== waveStartGen) return;
+        play(queue,0,true);
+      } else {
+        const started = await b.startWave(ac ? { signal: ac.signal, generation: gen } : undefined);
+        if (gen !== waveStartGen || !started) return;
+      }
       retune = false;
     } finally {
-      busy = false;
-      syncPlayState();
+      if (gen === waveStartGen) {
+        busy = false;
+        waveStartAbort = null;
+        syncPlayState();
+      }
     }
   }
   root.addEventListener('click',e => {
@@ -832,12 +922,20 @@
           renderTrending();
           request('trending', b.getState().region, async () => {
             try {
-              await b.loadTrending(true);
-              return b.getTrendingCached();
+              if (typeof b.loadTrending === 'function') await b.loadTrending(true);
+              const next = b.getTrendingCached?.();
+              return Array.isArray(next) ? next : [];
+            } catch {
+              return Array.isArray(b.getTrendingCached?.()) ? b.getTrendingCached() : [];
             } finally {
               trendingBusy = false;
             }
-          }, renderTrending, true);
+          }, items => {
+            renderTrending();
+            if (!Array.isArray(items) || !items.length) {
+              b.showToast?.(tr('Не удалось загрузить чарт','Could not load chart'));
+            }
+          }, true);
         }
         break;
       case 'trend-like': b.toggleFavorite(trending[i]); break;
@@ -920,6 +1018,7 @@
         dragGlideEl = scroller;
         scroller.classList?.add('hw-gliding');
         const glide = () => {
+          if (scroller.isConnected === false) { stopDragInertia(); return; }
           velocity *= .92;
           if (Math.abs(velocity) < .5) { stopDragInertia(); return; }
           const prev = scroller.scrollLeft;
@@ -960,6 +1059,89 @@
     const intro = canvas.parentElement;
     let active = false, frame, last = 0, phase = 0, pulse = 0, gradient, palette;
     let pointer = null, pointerX = .5, pointerY = .5, strength = 0, targetStrength = 0;
+    const HOLD_MS = 320;
+    let holdTimer = 0, holdId = null, holdTriggered = false, holding = false, holdBoost = 0;
+    let holdStartX = 0, holdStartY = 0, holdLastX = 0, holdLastY = 0;
+    const blockSelect = e => e.preventDefault?.();
+    const swallowHoldEvent = ev => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+    };
+    function clearHoldListeners() {
+      window.removeEventListener?.('pointermove', onHoldMove);
+      window.removeEventListener?.('pointerup', onHoldEnd);
+      window.removeEventListener?.('pointercancel', onHoldEnd);
+      window.removeEventListener?.('blur', cancelHold);
+      document.removeEventListener?.('selectstart', blockSelect);
+    }
+    function cancelHold() {
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = 0; }
+      holdId = null;
+      holdTriggered = false;
+      holding = false;
+      intro.classList?.remove('hw-holding');
+      root.removeEventListener?.('contextmenu', swallowHoldEvent, true);
+      clearHoldListeners();
+    }
+    function onHoldMove(ev) {
+      if (holdId !== null && ev.pointerId != null && ev.pointerId !== holdId) return;
+      if (!holdTriggered && Math.hypot(ev.clientX - holdStartX, ev.clientY - holdStartY) > 12) {
+        cancelHold();
+        return;
+      }
+      holdLastX = ev.clientX;
+      holdLastY = ev.clientY;
+    }
+    function onHoldEnd(ev) {
+      if (ev && holdId !== null && ev.pointerId != null && ev.pointerId !== holdId) return;
+      const triggered = holdTriggered;
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = 0; }
+      holdId = null;
+      holdTriggered = false;
+      holding = false;
+      intro.classList?.remove('hw-holding');
+      clearHoldListeners();
+      if (!triggered) {
+        root.removeEventListener?.('contextmenu', swallowHoldEvent, true);
+        return;
+      }
+      root.addEventListener?.('click', swallowHoldEvent, true);
+      setTimeout(() => {
+        root.removeEventListener?.('click', swallowHoldEvent, true);
+        root.removeEventListener?.('contextmenu', swallowHoldEvent, true);
+      }, 0);
+    }
+    function onHoldStart(event) {
+      if (event.button !== 0) return;
+      const box = $('#hw-options');
+      if (box && !box.hidden) return;
+      if (event.target?.closest?.('button, #hw-options, h1, #hw-greeting, #hw-summary')) return;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const rawX = (event.clientX - rect.left) / rect.width;
+      const rawY = (event.clientY - rect.top) / rect.height;
+      if (rawX < .05 || rawX > 1 || rawY < 0 || rawY > 1) return;
+      cancelHold();
+      holdId = event.pointerId ?? 0;
+      holdStartX = holdLastX = event.clientX;
+      holdStartY = holdLastY = event.clientY;
+      holding = true;
+      intro.classList?.add('hw-holding');
+      movePointer(event);
+      document.addEventListener?.('selectstart', blockSelect);
+      window.addEventListener?.('pointermove', onHoldMove);
+      window.addEventListener?.('pointerup', onHoldEnd);
+      window.addEventListener?.('pointercancel', onHoldEnd);
+      window.addEventListener?.('blur', cancelHold);
+      holdTimer = setTimeout(() => {
+        holdTimer = 0;
+        holdTriggered = true;
+        holding = false;
+        intro.classList?.remove('hw-holding');
+        root.addEventListener?.('contextmenu', swallowHoldEvent, true);
+        drawer(true, { clientX: holdLastX, clientY: holdLastY });
+      }, HOLD_MS);
+    }
     function movePointer(event) {
       if (event.pointerType === 'touch' || reduced()) return;
       const introRect = intro.getBoundingClientRect();
@@ -1005,10 +1187,10 @@
       u5Arr[j] = u * 5;
     }
     function canAnimate() {
-      if (reduced()) return false;
+      if (!active || reduced()) return false;
       if (document.hidden || window.__jeemWindowVisible === false) return false;
       const cl = document.body.classList;
-      if (cl.contains('hidden-window') || cl.contains('perf') || cl.contains('unfocused')) return false;
+      if (cl.contains('hidden-window') || cl.contains('perf') || cl.contains('unfocused') || cl.contains('tv-karaoke-open') || cl.contains('tvk-open')) return false;
       return true;
     }
     function resize() {
@@ -1030,11 +1212,12 @@
       run();
     }
     function draw(ms) {
+      if (!active) return;
       const w = canvas.width, h = canvas.height;
       const animate = canAnimate();
       if (animate) frame = requestAnimationFrame(draw);
       const isPlaying = !!(bridge()?.getState?.().isPlaying);
-      const minStep = pointer || strength > .01 ? 16 : (isPlaying ? 42 : 66);
+      const minStep = pointer || strength > .01 || holding || holdBoost > .01 ? 16 : (isPlaying ? 42 : 66);
       if (last && ms - last < minStep) return;
       const elapsed = last ? Math.min(80, ms - last) : 16;
       if (animate) phase += elapsed*.00077;
@@ -1049,15 +1232,19 @@
         }
         strength += (targetStrength - strength) * strEase;
         if (!pointer && strength < .001) strength = 0;
+        holdBoost += ((holding ? 1 : 0) - holdBoost) * (1 - Math.exp(-elapsed / (holding ? 95 : 140)));
+        if (!holding && holdBoost < .001) holdBoost = 0;
       } else {
         clearPointer();
         strength = 0;
+        holdBoost = 0;
       }
       ctx.clearRect(0,0,w,h);
       ctx.strokeStyle = gradient;
       ctx.lineWidth = Math.max(1,h/260);
       const aspect = h > 0 ? w / h : 2;
       const interactive = strength >= .003;
+      const pullScale = .46 + .24 * holdBoost;
       const invTwoSigmaSq = 1 / (2 * .38 * .38);
       const amp = .2 + .08 * pulse;
       const phase68 = phase * .68;
@@ -1065,7 +1252,7 @@
         const v=i/(LINES - 1);
         const c = Math.cos(v*6.28+phase*.65);
         const c2 = c * c;
-        ctx.globalAlpha=.24+.65*c2*c2;
+        ctx.globalAlpha=Math.min(1, .24+.65*c2*c2 + .12*holdBoost);
         const v38 = v * 3.8;
         const v17 = v * 1.7;
         const vShift = .18 * (v - .5);
@@ -1079,7 +1266,7 @@
             const dx = (uArr[j] - pointerX) * aspect;
             const dy = y - pointerY;
             const influence = Math.exp(-(dx * dx + dy * dy) * invTwoSigmaSq);
-            const pull = strength * influence * .46 * (.25 + .75 * envelope);
+            const pull = strength * influence * pullScale * (.25 + .75 * envelope);
             y += (pointerY - y) * pull;
           }
           const px = pxArr[j], py = y * h;
@@ -1112,10 +1299,12 @@
     window.addEventListener('focus',run);
     window.addEventListener('blur',run);
     motion.addEventListener('change',run);
+    intro.addEventListener('pointerdown',onHoldStart);
     intro.addEventListener('pointermove',movePointer);
     intro.addEventListener('pointerleave',clearPointer);
     intro.addEventListener('pointercancel',clearPointer);
     stopCanvas=()=>{
+      cancelHold();
       cancelAnimationFrame(frame);
       observer.disconnect(); size.disconnect(); theme.disconnect();
       if (typeof unsubVis === 'function') unsubVis();
@@ -1123,6 +1312,7 @@
       window.removeEventListener('focus',run);
       window.removeEventListener('blur',run);
       motion.removeEventListener('change',run);
+      intro.removeEventListener('pointerdown',onHoldStart);
       intro.removeEventListener('pointermove',movePointer);
       intro.removeEventListener('pointerleave',clearPointer);
       intro.removeEventListener('pointercancel',clearPointer);
@@ -1154,11 +1344,12 @@
   for (const name of ['play','pause','ended']) document.addEventListener(name,syncPlayState,true);
   let periodTimer;
   function checkTime() {
+    clearTimeout(periodTimer);
     if (bridge() && checkMixPeriod()) refresh();
+    if (document.hidden === true) return;
     const now = new Date();
     const boundary = new Date(now);
     boundary.setHours([5,12,17,23,29].find(hour => hour > now.getHours()),0,0,0);
-    clearTimeout(periodTimer);
     periodTimer = setTimeout(checkTime,Math.min(60000,boundary-now));
   }
   window.addEventListener('focus',checkTime);

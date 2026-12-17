@@ -7,7 +7,9 @@
 <meta name="description" content="Бесплатный музыкальный плеер для Windows: YouTube Music, YouTube и SoundCloud в одном приложении. Без рекламы и подписок.">
 <meta property="og:title" content="Jeem — музыкальный плеер для Windows">
 <meta property="og:description" content="YouTube Music, YouTube и SoundCloud в одном приложении. Бесплатно, без рекламы, с открытым кодом.">
-<meta property="og:image" content="media/search.jpg">
+<meta property="og:url" content="https://surse231.github.io/jeem/">
+<meta property="og:image" content="https://surse231.github.io/jeem/media/search.jpg">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="media/logo.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -25,16 +27,28 @@
   --amber: #ffb347;
   --radius: 22px;
 }
+@font-face {
+  font-family: "Manrope Fallback";
+  src: local("Segoe UI"), local("Arial");
+  size-adjust: 102%;
+  ascent-override: 96%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 500 17px/1.6 Manrope, "Segoe UI", system-ui, sans-serif;
+  font: 500 17px/1.6 Manrope, "Manrope Fallback", "Segoe UI", system-ui, sans-serif;
   overflow-x: hidden;
 }
 a { color: inherit; }
+a:focus-visible, button:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 3px;
+}
 .glow {
   position: fixed; inset: -20vh -20vw; z-index: -1; pointer-events: none;
   background:
@@ -143,22 +157,22 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
 }
 </style>
 </head>
-<body>
+<body id="top">
 <div class="glow"></div>
 
 <header>
   <div class="wrap bar">
-    <a class="brand" href="#"><img src="media/logo.svg" alt="">Jeem</a>
-    <nav>
+    <a class="brand" href="#top" aria-label="Jeem"><img src="media/logo.svg" alt="">Jeem</a>
+    <nav aria-label="Primary">
       <a href="#features" data-i18n="navFeatures">Возможности</a>
       <a href="#release" data-i18n="navRelease">Что нового</a>
       <a href="#faq" data-i18n="navFaq">Вопросы</a>
       <a href="#feedback" data-i18n="navFeedback">Обратная связь</a>
-      <a href="https://github.com/Surse231/jeem">GitHub</a>
+      <a href="https://github.com/Surse231/jeem" rel="noopener noreferrer">GitHub</a>
     </nav>
     <div class="lang" role="group" aria-label="Language">
-      <button type="button" data-lang="ru">RU</button>
-      <button type="button" data-lang="en">EN</button>
+      <button type="button" data-lang="ru" aria-pressed="true">RU</button>
+      <button type="button" data-lang="en" aria-pressed="false">EN</button>
     </div>
   </div>
 </header>
@@ -169,22 +183,22 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
     <h1><span data-i18n="heroA">Вся музыка —</span><br><span class="grad" data-i18n="heroB">в одном месте</span></h1>
     <p class="lead" data-i18n="lead">YouTube Music, YouTube и SoundCloud в одном приложении для Windows. Бесплатно, без рекламы и подписок.</p>
     <div class="cta">
-      <a class="btn btn-main dl-link" href="https://github.com/Surse231/jeem/releases/latest">
+      <a class="btn btn-main dl-link" href="https://github.com/Surse231/jeem/releases/latest" rel="noopener noreferrer">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
         <span data-i18n="download">Скачать для Windows</span>
       </a>
-      <a class="btn btn-ghost" href="https://github.com/Surse231/jeem">
+      <a class="btn btn-ghost" href="https://github.com/Surse231/jeem" rel="noopener noreferrer">
         <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
         <span data-i18n="source">Исходный код</span>
       </a>
-      <a class="btn btn-ghost" href="https://www.donationalerts.com/r/surse231" target="_blank" rel="noopener">
+      <a class="btn btn-ghost" href="https://www.donationalerts.com/r/surse231" target="_blank" rel="noopener noreferrer">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
         <span data-i18n="donate">Поддержать автора</span>
       </a>
     </div>
-    <div class="meta"><span class="ver">Windows 10/11 · 64-bit</span></div>
+    <div class="meta"><span class="ver">v0.6.8 · Windows 10/11 · 64-bit</span></div>
     <div class="showcase reveal">
-      <div class="window"><video src="media/search.mp4" poster="media/search.jpg" autoplay muted loop playsinline></video></div>
+      <div class="window"><video id="hero-video" src="media/search.mp4" poster="media/search.jpg" autoplay muted loop playsinline></video></div>
     </div>
   </div>
 
@@ -252,12 +266,12 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
       <div class="kicker" data-i18n="kRel">Что нового</div>
       <h2 data-i18n="hRel">Последняя версия</h2>
       <div class="release">
-        <h3 class="rel-title">Jeem</h3>
+        <h3 class="rel-title">Jeem v0.6.8</h3>
         <div class="date rel-date"></div>
         <div class="notes rel-notes"></div>
         <div class="cta" style="justify-content:flex-start;margin-top:22px">
-          <a class="btn btn-main dl-link" href="https://github.com/Surse231/jeem/releases/latest"><span data-i18n="download">Скачать для Windows</span></a>
-          <a class="btn btn-ghost" href="https://github.com/Surse231/jeem/releases" data-i18n="allReleases">Все версии</a>
+          <a class="btn btn-main dl-link" href="https://github.com/Surse231/jeem/releases/latest" rel="noopener noreferrer"><span data-i18n="download">Скачать для Windows</span></a>
+          <a class="btn btn-ghost" href="https://github.com/Surse231/jeem/releases" rel="noopener noreferrer" data-i18n="allReleases">Все версии</a>
         </div>
       </div>
     </div>
@@ -270,40 +284,40 @@ footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wr
       <details><summary data-i18n="q1">Jeem правда бесплатный?</summary><p data-i18n="a1">Да. Ни рекламы, ни подписок, ни платных функций. Код открыт под лицензией MIT.</p></details>
       <details><summary data-i18n="q2">Windows пишет «Система Windows защитила ваш компьютер». Что делать?</summary><p data-i18n="a2">Установщик не подписан платным сертификатом, поэтому SmartScreen его не знает. Нажми «Подробнее» → «Выполнить в любом случае». Весь код открыт на GitHub — его можно проверить.</p></details>
       <details><summary data-i18n="q3">Откуда берётся музыка?</summary><p data-i18n="a3">Jeem ищет и воспроизводит музыку из открытых каталогов YouTube Music, YouTube и SoundCloud. Аккаунт в этих сервисах не нужен.</p></details>
-      <details><summary data-i18n="q4">Где хранятся мои данные?</summary><p data-i18n="a4h">Данные плеера хранятся на твоём компьютере, в папке <code>%LOCALAPPDATA%\com.jeem.app</code>. Если включишь синхронизацию, копия сохраняется в скрытой папке приложения на твоём Google Диске. Если создашь профиль сообщества, данные профиля, связи с друзьями и сообщения хранятся в Supabase. У чатов нет сквозного шифрования. Если включишь участие в рейтинге, передаются время и число прослушиваний, но не названия треков.</p></details>
+      <details><summary data-i18n="q4">Где хранятся мои данные?</summary><p data-i18n="a4h">Данные плеера хранятся на твоём компьютере, в папке <code>%LOCALAPPDATA%\com.jeem.app</code>. Если включишь синхронизацию, копия сохраняется в скрытой папке приложения на твоём Google Диске. Если создашь профиль сообщества, данные профиля и связи с друзьями хранятся в Supabase. Если включишь участие в рейтинге, передаются время и число прослушиваний, но не названия треков.</p></details>
       <details><summary data-i18n="q5">Как обновлять?</summary><p data-i18n="a5">Никак — Jeem сам проверяет обновления и предлагает установить новую версию.</p></details>
       <details><summary data-i18n="q6">Как удалить Jeem и локальные данные?</summary><p data-i18n="a6h">«Параметры» → «Приложения» → Jeem → «Удалить». Чтобы убрать локальные данные, удали папку <code>%LOCALAPPDATA%\com.jeem.app</code>. Это не удалит копию на Google Диске или данные профиля сообщества в Supabase.</p></details>
       <details><summary data-i18n="q7">Есть версия для Mac или Linux?</summary><p data-i18n="a7">Пока только Windows 10 и 11 (64-bit).</p></details>
     </div>
   </section>
-</main>
 
-<section id="feedback">
-  <div class="wrap reveal">
-    <div class="feedback">
-      <div class="kicker" data-i18n="kFb">Обратная связь</div>
-      <h2 data-i18n="hFb">Нашёл баг или есть идея?</h2>
-      <p class="fb-lead" data-i18n="pFb">Расскажи, что сломалось или чего не хватает в Jeem — я читаю всё и учитываю в следующих версиях.</p>
-      <div class="cta" style="justify-content:flex-start">
-        <a class="btn btn-main" href="https://github.com/Surse231/jeem/issues/new?template=bug.yml" target="_blank" rel="noopener">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 17h.01M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
-          <span data-i18n="fbBug">Сообщить о баге</span>
-        </a>
-        <a class="btn btn-ghost" href="https://github.com/Surse231/jeem/issues/new?template=idea.yml" target="_blank" rel="noopener">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.9.7 1.5 1.6 1.5 2.6V17h4v-.5c0-1 .6-1.9 1.5-2.6A6 6 0 0 0 12 3Z"/></svg>
-          <span data-i18n="fbIdea">Предложить идею</span>
-        </a>
-        <a class="btn btn-ghost" href="https://github.com/Surse231/jeem/issues" target="_blank" rel="noopener" data-i18n="fbAll">Все обращения</a>
+  <section id="feedback">
+    <div class="wrap reveal">
+      <div class="feedback">
+        <div class="kicker" data-i18n="kFb">Обратная связь</div>
+        <h2 data-i18n="hFb">Нашёл баг или есть идея?</h2>
+        <p class="fb-lead" data-i18n="pFb">Расскажи, что сломалось или чего не хватает в Jeem — я читаю всё и учитываю в следующих версиях.</p>
+        <div class="cta" style="justify-content:flex-start">
+          <a class="btn btn-main" href="https://github.com/Surse231/jeem/issues/new?template=bug.yml" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 17h.01M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+            <span data-i18n="fbBug">Сообщить о баге</span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/Surse231/jeem/issues/new?template=idea.yml" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.9.7 1.5 1.6 1.5 2.6V17h4v-.5c0-1 .6-1.9 1.5-2.6A6 6 0 0 0 12 3Z"/></svg>
+            <span data-i18n="fbIdea">Предложить идею</span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/Surse231/jeem/issues" target="_blank" rel="noopener noreferrer" data-i18n="fbAll">Все обращения</a>
+        </div>
+        <p class="fb-note" data-i18n="fbNote">Форма открывается на GitHub — нужен бесплатный аккаунт. Не публикуй пароли и личные данные.</p>
       </div>
-      <p class="fb-note" data-i18n="fbNote">Форма открывается на GitHub — нужен бесплатный аккаунт. Не публикуй пароли и личные данные.</p>
     </div>
-  </div>
-</section>
+  </section>
+</main>
 
 <footer>
   <div class="wrap">
     <span>Jeem · <span data-i18n="license">Открытый код, лицензия MIT</span></span>
-    <a href="https://github.com/Surse231/jeem">github.com/Surse231/jeem</a>
+    <a href="https://github.com/Surse231/jeem" rel="noopener noreferrer">github.com/Surse231/jeem</a>
   </div>
 </footer>
 
@@ -343,7 +357,7 @@ const I18N = {
     a2: 'The installer is not signed with a paid certificate, so SmartScreen does not recognise it. Click "More info" → "Run anyway". All the code is open on GitHub, so you can check it.',
     q3: 'Where does the music come from?', a3: 'Jeem searches and plays music from the public catalogues of YouTube Music, YouTube and SoundCloud. You do not need an account on these services.',
     q4: 'Where is my data stored?',
-    a4h: 'Player data is stored on your computer in <code>%LOCALAPPDATA%\\com.jeem.app</code>. If you enable sync, a copy is saved in a hidden app folder on your Google Drive. If you create a Community profile, Supabase stores profile data, friend connections and messages. Chats are not end-to-end encrypted. If you opt into the leaderboard, Jeem sends listening time and play counts, but not track titles.',
+    a4h: 'Player data is stored on your computer in <code>%LOCALAPPDATA%\\com.jeem.app</code>. If you enable sync, a copy is saved in a hidden app folder on your Google Drive. If you create a Community profile, Supabase stores profile data and friend connections. If you opt into the leaderboard, Jeem sends listening time and play counts, but not track titles.',
     q5: 'How do I update?', a5: 'You don\'t have to — Jeem checks for updates itself and offers to install the new version.',
     q6: 'How do I uninstall Jeem and remove local data?',
     a6h: 'Settings → Apps → Jeem → Uninstall. To remove local data, delete the <code>%LOCALAPPDATA%\\com.jeem.app</code> folder. This does not delete your Google Drive copy or Community data in Supabase.',
@@ -381,7 +395,11 @@ function setLang(l) {
     if (!(k in d)) return;
     if (k.endsWith('h')) el.innerHTML = d[k]; else el.textContent = d[k];
   });
-  document.querySelectorAll('.lang button').forEach((b) => b.classList.toggle('on', b.dataset.lang === l));
+  document.querySelectorAll('.lang button').forEach((b) => {
+    const on = b.dataset.lang === l;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
   try { localStorage.setItem('jeem_site_lang', l); } catch (_) {}
   renderRelease();
 }
@@ -404,16 +422,36 @@ function renderRelease() {
   if (exe) document.querySelectorAll('.dl-link').forEach((a) => { a.href = exe.browser_download_url; });
 }
 
-fetch('https://api.github.com/repos/Surse231/jeem/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
-  .then((r) => (r.ok ? r.json() : null))
-  .then((j) => { if (j && j.tag_name) { release = j; renderRelease(); } })
-  .catch(() => {});
+try {
+  const cachedRel = JSON.parse(sessionStorage.getItem('jeem_gh_latest_v1') || 'null');
+  if (cachedRel && cachedRel.tag_name) release = cachedRel;
+} catch (_) {}
+
+if (!release) {
+  fetch('https://api.github.com/repos/Surse231/jeem/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => {
+      if (j && j.tag_name) {
+        release = j;
+        try { sessionStorage.setItem('jeem_gh_latest_v1', JSON.stringify(j)); } catch (_) {}
+        renderRelease();
+      }
+    })
+    .catch(() => {});
+}
+
+const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const heroVideo = document.getElementById('hero-video');
+if (reduceMotion && heroVideo) {
+  heroVideo.removeAttribute('autoplay');
+  try { heroVideo.pause(); } catch (_) {}
+}
 
 // play feature clips only while they are on screen
 const io = new IntersectionObserver((entries) => {
   entries.forEach((e) => {
     if (e.target.tagName === 'VIDEO') {
-      if (e.isIntersecting) e.target.play().catch(() => {}); else e.target.pause();
+      if (!reduceMotion && e.isIntersecting) e.target.play().catch(() => {}); else e.target.pause();
     } else if (e.isIntersecting) {
       e.target.classList.add('in');
     }

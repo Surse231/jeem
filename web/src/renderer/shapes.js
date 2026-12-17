@@ -6,7 +6,7 @@
   const PROFILE_RADIUS = 160;
   const FULL_TURN = Math.PI * 2;
   const DEGREE = Math.PI / 180;
-  const BISECTION_STEPS = 56;
+  const BISECTION_STEPS = 24;
 
   const SHAPE_DEFINITIONS = [
     {
@@ -300,17 +300,84 @@
     return chosen;
   }
 
+  function canAnimateCanvas(canvas) {
+    if (typeof document !== 'undefined' && (document.hidden || window.__jeemWindowVisible === false)) return false;
+    if (!canvas) return false;
+    if ('isConnected' in canvas && !canvas.isConnected) return false;
+    if ('offsetParent' in canvas && !canvas.offsetParent) return false;
+    if ((canvas.width !== undefined && canvas.width <= 0) || (canvas.height !== undefined && canvas.height <= 0)) return false;
+    if (typeof document !== 'undefined' && document.body?.classList?.contains('hidden-window')) return false;
+    return true;
+  }
+
+  function startCanvasLoop(canvas, renderFrame) {
+    if (!canvas || typeof renderFrame !== 'function') return () => {};
+    let rafId = 0;
+    let visible = true;
+
+    const tick = (now) => {
+      rafId = 0;
+      if (!visible || !canAnimateCanvas(canvas)) return;
+      renderFrame(now, canvas);
+      if (visible && canAnimateCanvas(canvas)) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const sync = () => {
+      if ('isConnected' in canvas && !canvas.isConnected) {
+        cleanup();
+        return;
+      }
+      if (visible && canAnimateCanvas(canvas)) {
+        if (!rafId) rafId = requestAnimationFrame(tick);
+      } else if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const io = typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver(([entry]) => {
+          visible = Boolean(entry && entry.isIntersecting);
+          sync();
+        })
+      : null;
+    if (io) io.observe(canvas);
+
+    document.addEventListener('visibilitychange', sync);
+    const unsubVis = window.electronAPI?.onWindowVisibility?.(sync);
+
+    function cleanup() {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
+      if (io) io.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+      if (typeof unsubVis === 'function') unsubVis();
+    }
+
+    sync();
+    return cleanup;
+  }
+
+  const safeProfileIndex = (idx, len) => {
+    const n = len || 1;
+    return (((Math.trunc(Number(idx) || 0)) % n) + n) % n;
+  };
+
   window.JeemShapes = {
     K: SAMPLE_COUNT,
     HOLD_MS: 2000,
     MORPH_MS: 1250,
     ease: easeInOutCubic,
     ready: () => shapeProfiles.length > 0,
-    profile: (index) => shapeProfiles[index],
+    profile: (index) => shapeProfiles[safeProfileIndex(index, shapeProfiles.length)],
     count: () => shapeProfiles.length,
     next: chooseNextShape,
     names: shapeNames,
-    name: (index) => shapeNames[index]
+    name: (index) => shapeNames[safeProfileIndex(index, shapeNames.length)],
+    canAnimateCanvas,
+    startCanvasLoop
   };
 })();
 
@@ -397,17 +464,22 @@
     { name: 'dumbbell', path: dumbbell(), w: 310, h: 320 },
     { name: 'capsule', path: capsule(), w: 300, h: 300 },
     { name: 'arch', path: arch(), w: 304, h: 304 },
-    { name: 'pentagon', path: pentagon(), w: 320, h: 320 },
+    { name: 'pentagon', path: pentagon(), w: 320, h: 320, cy: 162 },
     { name: 'hexagon', path: hexagon(), w: 320, h: 254 },
-    { name: 'triangle', path: triangle(), w: 315.3, h: 279 }
+    { name: 'triangle', path: triangle(), w: 315.3, h: 279, cx: 157.6, cy: 150.5 }
   ];
   function drawShapeCentered(ctx, shape, cx, cy, width, rotation, fill) {
+    if (!ctx || !shape) return;
+    const c = ctx.canvas;
+    if (c && window.JeemShapes && !window.JeemShapes.canAnimateCanvas(c)) return;
     const s = width / shape.w;
+    const ox = shape.cx !== undefined ? shape.cx : shape.w / 2;
+    const oy = shape.cy !== undefined ? shape.cy : shape.h / 2;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(rotation);
     ctx.scale(s, s);
-    ctx.translate(-shape.w / 2, -shape.h / 2);
+    ctx.translate(-ox, -oy);
     ctx.fillStyle = fill;
     ctx.fill(shape.path);
     ctx.restore();
@@ -421,17 +493,22 @@
   const SAMPLE_COUNT = S.K || 360;
   const PROFILE_RADIUS = 160;
   const FULL_TURN = Math.PI * 2;
+  const sharedCanvas = document.createElement('canvas');
+  sharedCanvas.width = 320;
+  sharedCanvas.height = 320;
+  const sharedCtx = sharedCanvas.getContext('2d');
 
-  function samplePathToRadialProfile(path2d, w, h) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 320;
-    canvas.height = 320;
-    const ctx = canvas.getContext('2d');
+  function samplePathToRadialProfile(item) {
+    const { path: path2d, w, h } = item;
+    const ox = item.cx !== undefined ? item.cx : w / 2;
+    const oy = item.cy !== undefined ? item.cy : h / 2;
+    const ctx = sharedCtx;
     const cx = 160, cy = 160;
     const scale = 270 / Math.max(w, h);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.translate(cx, cy);
     ctx.scale(scale, scale);
-    ctx.translate(-w / 2, -h / 2);
+    ctx.translate(-ox, -oy);
 
     const radii = new Float32Array(SAMPLE_COUNT);
     let largest = 0;
@@ -455,7 +532,7 @@
   }
 
   const list = (window.JeemSpinnerShapes && window.JeemSpinnerShapes.list) || [];
-  const extraProfiles = list.map(item => samplePathToRadialProfile(item.path, item.w, item.h));
+  const extraProfiles = list.map(samplePathToRadialProfile);
 
   const baseCount = S.count();
   const allProfiles = [];
@@ -464,6 +541,10 @@
 
   let spinnerHistory = [0];
   function nextSpinnerShape(cur) {
+    const lastShown = spinnerHistory[spinnerHistory.length - 1];
+    if (cur !== undefined && (spinnerHistory.length === 0 || lastShown !== cur)) {
+      spinnerHistory.push(cur);
+    }
     const recently = spinnerHistory.slice(-3);
     const candidates = allProfiles.map((_, i) => i).filter(i => !recently.includes(i));
     const chosen = candidates.length ? candidates[Math.floor(Math.random() * candidates.length)] : 0;
@@ -472,7 +553,11 @@
     return chosen;
   }
 
-  S.spinnerProfile = (idx) => allProfiles[idx % allProfiles.length];
+  S.spinnerProfile = (idx) => {
+    const n = allProfiles.length || 1;
+    const safeIdx = (((Math.trunc(Number(idx) || 0)) % n) + n) % n;
+    return allProfiles[safeIdx];
+  };
   S.spinnerCount = () => allProfiles.length;
   S.nextSpinner = nextSpinnerShape;
 })();

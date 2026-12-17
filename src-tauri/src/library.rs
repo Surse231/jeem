@@ -24,7 +24,10 @@ fn load(ctx: &Ctx) -> Map<String, Value> {
 }
 
 fn save(ctx: &Ctx, idx: &Map<String, Value>) {
-    let _ = std::fs::write(dir(ctx).join("index.json"), Value::Object(idx.clone()).to_string());
+    let _ = crate::atomic_write(
+        &dir(ctx).join("index.json"),
+        Value::Object(idx.clone()).to_string().as_bytes(),
+    );
 }
 
 fn valid_file(f: &str) -> bool {
@@ -35,10 +38,7 @@ fn valid_file(f: &str) -> bool {
 }
 
 fn short_hash(s: &str) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    s.hash(&mut h);
-    format!("{:016x}", h.finish())[..12].to_string()
+    crate::sha256_hex16(s)[..12].to_string()
 }
 
 pub async fn import_files(ctx: &Arc<Ctx>) -> Value {
@@ -48,15 +48,28 @@ pub async fn import_files(ctx: &Arc<Ctx>) -> Value {
         .ok()
         .flatten()
         .unwrap_or_default();
-    let d = dir(ctx);
+    let ctx2 = ctx.clone();
     let out = tauri::async_runtime::spawn_blocking(move || {
+        let _lock = ctx2.library_lock.lock().unwrap();
+        let d = dir(&ctx2);
         let mut out = Vec::new();
         for p in picked.into_iter().filter_map(|p| p.into_path().ok()) {
             let Ok(meta) = std::fs::metadata(&p) else { continue };
-            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let id = format!("local_{}", short_hash(&format!("{name}{}", meta.len())));
+            if !EXTS.contains(&ext.as_str()) {
+                continue;
+            }
+            let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            let id = format!("local_{}", short_hash(&format!("{}:{}:{mtime}", canon.to_string_lossy(), meta.len())));
             let file = format!("{id}.{ext}");
+            if !valid_file(&file) {
+                continue;
+            }
             if !d.join(&file).exists() && std::fs::copy(&p, d.join(&file)).is_err() {
                 continue;
             }
@@ -109,7 +122,11 @@ pub fn update(ctx: &Ctx, body: &Value) -> Value {
 }
 
 pub fn list(ctx: &Ctx) -> Value {
-    let mut items: Vec<Value> = load(ctx).into_values().collect();
+    let items: Vec<Value> = {
+        let _lock = ctx.library_lock.lock().unwrap();
+        load(ctx).into_values().collect()
+    };
+    let mut items = items;
     items.sort_by_key(|i| std::cmp::Reverse(i.get("addedAt").and_then(Value::as_u64).unwrap_or(0)));
     Value::Array(
         items
@@ -125,8 +142,12 @@ pub fn list(ctx: &Ctx) -> Value {
 }
 
 pub fn file_path(ctx: &Ctx, id: &str) -> Option<PathBuf> {
+    let _lock = ctx.library_lock.lock().unwrap();
     let idx = load(ctx);
     let file = idx.get(id)?.get("file")?.as_str()?.to_string();
+    if !valid_file(&file) {
+        return None;
+    }
     let p = dir(ctx).join(file);
     p.is_file().then_some(p)
 }
@@ -136,10 +157,10 @@ pub fn remove(ctx: &Ctx, body: &Value, query_id: &str) -> Value {
     let mut idx = load(ctx);
     let d = dir(ctx);
     let kill = |idx: &mut Map<String, Value>, id: &str| {
-        if let Some(item) = idx.remove(id) {
-            if let Some(f) = item.get("file").and_then(Value::as_str) {
-                let _ = std::fs::remove_file(d.join(f));
-            }
+        if let Some(item) = idx.remove(id)
+            && let Some(f) = item.get("file").and_then(Value::as_str)
+        {
+            let _ = std::fs::remove_file(d.join(f));
         }
     };
     if body.get("clearAll").and_then(Value::as_bool) == Some(true) {

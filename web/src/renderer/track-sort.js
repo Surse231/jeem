@@ -1,13 +1,39 @@
 const TRACK_SORT_MODES = ['manual', 'manual-reverse', 'added-desc', 'added-asc'];
 
+function trackDurationSec(t) {
+  if (!t || typeof t !== 'object') return 0;
+  const sec = Number(t.duration);
+  if (Number.isFinite(sec) && sec > 0) return sec;
+  const ms = Number(t.durationMs);
+  if (Number.isFinite(ms) && ms > 0) return ms / 1000;
+  return 0;
+}
+
 function sortTracks(tracks, mode) {
   const list = Array.isArray(tracks) ? tracks.slice() : [];
   if (mode === 'manual-reverse') return list.reverse();
+  if (mode === 'duration-desc' || mode === 'duration-asc') {
+    const dir = mode === 'duration-desc' ? -1 : 1;
+    return list.sort((a, b) => {
+      const ad = trackDurationSec(a);
+      const bd = trackDurationSec(b);
+      if (ad === bd) return 0;
+      return ad < bd ? -dir : dir;
+    });
+  }
+  if (mode === 'title-asc' || mode === 'title-desc') {
+    const dir = mode === 'title-desc' ? -1 : 1;
+    return list.sort((a, b) => {
+      const at = String((a && a.title) || '');
+      const bt = String((b && b.title) || '');
+      return at.localeCompare(bt) * dir;
+    });
+  }
   if (mode !== 'added-desc' && mode !== 'added-asc') return list;
   const dir = mode === 'added-desc' ? -1 : 1;
   return list.sort((a, b) => {
-    const at = a && typeof a.addedAt === 'number' ? a.addedAt : 0;
-    const bt = b && typeof b.addedAt === 'number' ? b.addedAt : 0;
+    const at = a && typeof a.addedAt === 'number' && Number.isFinite(a.addedAt) ? a.addedAt : 0;
+    const bt = b && typeof b.addedAt === 'number' && Number.isFinite(b.addedAt) ? b.addedAt : 0;
     if (at === bt) return 0;
     return at < bt ? -dir : dir;
   });
@@ -18,11 +44,62 @@ function backfillAddedAt(tracks, newestFirst) {
   const now = Date.now();
   let changed = false;
   const list = tracks.map((t, i) => {
-    if (!t || typeof t.addedAt === 'number') return t;
+    if (!t || (typeof t.addedAt === 'number' && Number.isFinite(t.addedAt))) return t;
     changed = true;
     return { ...t, addedAt: now - (newestFirst ? i : tracks.length - i) * 1000 };
   });
   return changed ? list : tracks;
+}
+
+function findMatchingTrackIndex(queue, refTrack) {
+  if (!Array.isArray(queue) || !refTrack) return -1;
+  const exact = queue.indexOf(refTrack);
+  if (exact >= 0) return exact;
+  const refId = refTrack.resolvedYtId || refTrack.id || '';
+  if (refId) {
+    const byId = queue.findIndex(t => t && ((t.resolvedYtId && t.resolvedYtId === refId) || (t.id && t.id === refId)));
+    if (byId >= 0) return byId;
+  }
+  if (refTrack.title) {
+    const rt = String(refTrack.title).toLowerCase();
+    const ra = String(refTrack.artist || '').toLowerCase();
+    return queue.findIndex(t => t && String(t.title || '').toLowerCase() === rt && String(t.artist || '').toLowerCase() === ra);
+  }
+  return -1;
+}
+
+function syncPlaybackQueueIndex(stateObj, prevPlayingTrack) {
+  const st = stateObj || (typeof window !== 'undefined' ? window.state : null);
+  if (!st || !Array.isArray(st.queue) || !st.queue.length) return;
+  const target = prevPlayingTrack || st.currentTrack;
+  if (!target) return;
+  if (st.queueIndex >= 0 && st.queueIndex < st.queue.length && st.queue[st.queueIndex] === target) {
+    return;
+  }
+  const idx = findMatchingTrackIndex(st.queue, target);
+  if (idx >= 0) {
+    st.queueIndex = idx;
+  }
+}
+
+let globalClickGuardInstalled = false;
+let suppressClickUntil = 0;
+let suppressClickScope = null;
+
+function ensureGlobalClickGuard() {
+  if (globalClickGuardInstalled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  globalClickGuardInstalled = true;
+  window.addEventListener('click', (e) => {
+    if (suppressClickUntil > Date.now()) {
+      const inScope = !suppressClickScope || !suppressClickScope.contains || suppressClickScope.contains(e.target);
+      suppressClickUntil = 0;
+      suppressClickScope = null;
+      if (inScope) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    }
+  }, true);
 }
 
 function enableTrackSort(containerOrOpts, onReorderCb) {
@@ -39,6 +116,15 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
     isFilterActive = containerOrOpts.isFilterActive;
   }
   if (!container) return;
+  if (container._jeemTrackSortBound) {
+    container._jeemTrackSortOnReorder = onReorder;
+    container._jeemTrackSortFilter = isFilterActive;
+    return;
+  }
+  container._jeemTrackSortBound = true;
+  container._jeemTrackSortOnReorder = onReorder;
+  container._jeemTrackSortFilter = isFilterActive;
+  ensureGlobalClickGuard();
 
   let draggedItem = null;
   let startX = 0;
@@ -50,22 +136,36 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
   let isDragging = false;
   let pressTimer = null;
   let rafId = null;
-  let suppressClick = false;
   let fromIdx = -1;
   let toIdx = -1;
   let savedBaseTrackIdx = 0;
+  let draggedRealTrackIdx = -1;
   let itemMetrics = [];
   let items = [];
   let draggedHeight = 0;
   let draggedStartTop = 0;
 
-  window.addEventListener('click', (e) => {
-    if (suppressClick) {
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      suppressClick = false;
+  function parseRowTrackIdx(el, fallback) {
+    const n = el && el.dataset ? parseInt(el.dataset.trackIndex, 10) : NaN;
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  }
+
+  function refreshMetricsIfNeeded() {
+    const liveRows = Array.from(container.querySelectorAll('.track-row'));
+    if (!liveRows.length) return;
+    if (liveRows.length !== items.length || liveRows[0] !== items[0] || liveRows[liveRows.length - 1] !== items[items.length - 1]) {
+      items = liveRows;
+      savedBaseTrackIdx = parseRowTrackIdx(items[0], 0);
+      fromIdx = items.indexOf(draggedItem);
+      itemMetrics = items.map((el, i) => ({
+        el,
+        index: i,
+        trackIndex: parseRowTrackIdx(el, savedBaseTrackIdx + i),
+        top: el.offsetTop,
+        height: el.offsetHeight
+      }));
     }
-  }, true);
+  }
 
   function autoScrollLoop() {
     if (!isDragging || !scrollEl) return;
@@ -82,6 +182,7 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
       }
       if (speed !== 0) {
         scrollEl.scrollTop += speed;
+        refreshMetricsIfNeeded();
         updatePosition();
       }
     }
@@ -114,18 +215,19 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
         : draggedHeight;
 
       const isPerf = typeof document !== 'undefined' && document.body && document.body.classList.contains('perf');
+      const effFrom = fromIdx >= 0 ? fromIdx : (draggedRealTrackIdx < savedBaseTrackIdx ? -1 : items.length);
       itemMetrics.forEach(metric => {
         if (metric.el === draggedItem) return;
-        if (fromIdx < toIdx) {
-          if (metric.index > fromIdx && metric.index <= toIdx) {
+        if (effFrom < toIdx) {
+          if (metric.index > effFrom && metric.index <= toIdx) {
             metric.el.style.setProperty('transform', `translate3d(0, -${shiftDistance}px, 0)`, 'important');
             metric.el.style.transition = isPerf ? '' : 'transform 180ms cubic-bezier(0.2, 0, 0, 1)';
           } else {
             metric.el.style.removeProperty('transform');
             metric.el.style.transition = isPerf ? '' : 'transform 180ms cubic-bezier(0.2, 0, 0, 1)';
           }
-        } else if (fromIdx > toIdx) {
-          if (metric.index >= toIdx && metric.index < fromIdx) {
+        } else if (effFrom > toIdx) {
+          if (metric.index >= toIdx && metric.index < effFrom) {
             metric.el.style.setProperty('transform', `translate3d(0, ${shiftDistance}px, 0)`, 'important');
             metric.el.style.transition = isPerf ? '' : 'transform 180ms cubic-bezier(0.2, 0, 0, 1)';
           } else {
@@ -142,13 +244,15 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
 
   function onScroll() {
     if (!isDragging) return;
+    refreshMetricsIfNeeded();
     updatePosition();
   }
 
   function startDrag() {
     if (!draggedItem || isDragging) return;
     isDragging = true;
-    suppressClick = true;
+    suppressClickScope = container;
+    suppressClickUntil = Date.now() + 30000;
 
     scrollEl = container.closest('.content-view, .main-content, #main-content') || document.scrollingElement || document.documentElement;
     startScrollTop = scrollEl ? scrollEl.scrollTop : 0;
@@ -165,9 +269,10 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
     } catch (_) {}
 
     items = Array.from(container.querySelectorAll('.track-row'));
-    const baseTrackIdx = items.length > 0 ? (parseInt(items[0].dataset.trackIndex, 10) || 0) : 0;
+    const baseTrackIdx = items.length > 0 ? parseRowTrackIdx(items[0], 0) : 0;
     savedBaseTrackIdx = baseTrackIdx;
     fromIdx = items.indexOf(draggedItem);
+    draggedRealTrackIdx = parseRowTrackIdx(draggedItem, baseTrackIdx + Math.max(0, fromIdx));
     toIdx = fromIdx;
     draggedHeight = draggedItem.offsetHeight;
     draggedStartTop = draggedItem.offsetTop;
@@ -175,6 +280,7 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
     itemMetrics = items.map((el, i) => ({
       el,
       index: i,
+      trackIndex: parseRowTrackIdx(el, baseTrackIdx + i),
       top: el.offsetTop,
       height: el.offsetHeight
     }));
@@ -187,7 +293,8 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
 
   function onPointerDown(e) {
     if (e.button !== 0) return;
-    if (isFilterActive && isFilterActive()) return;
+    const filterFn = container._jeemTrackSortFilter;
+    if (filterFn && filterFn()) return;
 
     const item = e.target.closest('.track-row');
     if (!item || item.parentElement !== container) return;
@@ -229,7 +336,10 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
 
   function onPointerUp() {
     clearTimeout(pressTimer);
-    if (rafId) cancelAnimationFrame(rafId);
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
     if (scrollEl) {
       scrollEl.removeEventListener('scroll', onScroll);
     }
@@ -239,7 +349,15 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
 
     delete container.dataset.isDraggingTrack;
 
-    if (!draggedItem) return;
+    const wasDragging = isDragging;
+    isDragging = false;
+
+    if (!draggedItem) {
+      container._isDraggingReorder = false;
+      suppressClickUntil = 0;
+      suppressClickScope = null;
+      return;
+    }
 
     const item = draggedItem;
     const currentActiveId = activePointerId;
@@ -252,17 +370,36 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
       }
     } catch (_) {}
 
-    if (isDragging) {
+    if (wasDragging) {
+      const snapFrom = fromIdx;
+      const snapTo = toIdx;
+      const snapBase = savedBaseTrackIdx;
+      const snapItems = items.slice();
+      const snapRealFrom = draggedRealTrackIdx;
+      const snapRealTo = (snapTo >= 0 && snapTo < itemMetrics.length)
+        ? itemMetrics[snapTo].trackIndex
+        : (snapBase + snapTo);
+
       const isPerf = typeof document !== 'undefined' && document.body && document.body.classList.contains('perf');
       let targetSlotDy = 0;
-      if (toIdx >= 0 && toIdx < itemMetrics.length && toIdx !== fromIdx) {
-        targetSlotDy = itemMetrics[toIdx].top - draggedStartTop;
+      if (snapTo >= 0 && snapTo < itemMetrics.length && snapTo !== snapFrom) {
+        targetSlotDy = itemMetrics[snapTo].top - draggedStartTop;
       }
+
+      fromIdx = -1;
+      toIdx = -1;
+      draggedRealTrackIdx = -1;
+      items = [];
+      itemMetrics = [];
 
       if (!isPerf) {
         item.style.transition = 'transform 160ms cubic-bezier(0.2, 0, 0, 1)';
       }
       item.style.setProperty('transform', `translate3d(0, ${targetSlotDy}px, 0) scale(1)`, 'important');
+
+      const delayMs = isPerf ? 0 : 160;
+      suppressClickScope = container;
+      suppressClickUntil = Date.now() + delayMs + 90;
 
       setTimeout(() => {
         item.classList.remove('is-dragging');
@@ -270,7 +407,7 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
         item.style.transition = '';
         item.style.willChange = '';
 
-        items.forEach(el => {
+        snapItems.forEach(el => {
           el.style.removeProperty('transform');
           el.style.transition = '';
         });
@@ -278,41 +415,43 @@ function enableTrackSort(containerOrOpts, onReorderCb) {
         container.style.userSelect = '';
         container.classList.add('no-enter-anim');
 
-        const baseTrackIdx = savedBaseTrackIdx;
-        if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
-          const currentChildren = Array.from(container.querySelectorAll('.track-row'));
-          if (toIdx > fromIdx) {
-            const targetEl = currentChildren[toIdx];
+        if (snapRealFrom >= 0 && snapRealTo >= 0 && snapRealFrom !== snapRealTo) {
+          if (snapFrom !== -1 && snapTo !== -1 && item.parentElement === container) {
+            const currentChildren = Array.from(container.querySelectorAll('.track-row'));
+            const targetEl = currentChildren[snapTo];
             if (targetEl) {
-              container.insertBefore(item, targetEl.nextSibling);
-            }
-          } else {
-            const targetEl = currentChildren[toIdx];
-            if (targetEl) {
-              container.insertBefore(item, targetEl);
+              if (snapTo > snapFrom) container.insertBefore(item, targetEl.nextSibling);
+              else container.insertBefore(item, targetEl);
             }
           }
 
-          const realFromIdx = baseTrackIdx + fromIdx;
-          const realToIdx = baseTrackIdx + toIdx;
-
           container.querySelectorAll('.track-row').forEach((r, i) => {
-            r.dataset.trackIndex = String(baseTrackIdx + i);
+            r.dataset.trackIndex = String(snapBase + i);
             const num = r.querySelector('.track-num-text, .track-row-index');
-            if (num) num.textContent = String(baseTrackIdx + i + 1);
+            if (num) num.textContent = String(snapBase + i + 1);
           });
 
-          if (typeof onReorder === 'function') {
-            onReorder(realFromIdx, realToIdx);
+          const cb = container._jeemTrackSortOnReorder;
+          if (typeof cb === 'function') {
+            const st = typeof window !== 'undefined' ? window.state : null;
+            const prevPlaying = st
+              ? (st.currentTrack || (Array.isArray(st.queue) && st.queueIndex >= 0 ? st.queue[st.queueIndex] : null))
+              : null;
+            cb(snapRealFrom, snapRealTo);
+            syncPlaybackQueueIndex(st, prevPlaying);
+          }
+
+          if (Array.isArray(container._virtualTracks) && scrollEl && typeof scrollEl.dispatchEvent === 'function') {
+            try { scrollEl.dispatchEvent(new Event('scroll')); } catch (_) {}
           }
         }
 
         container._isDraggingReorder = false;
-        setTimeout(() => { suppressClick = false; }, 80);
-      }, isPerf ? 0 : 160);
+      }, delayMs);
     } else {
       container._isDraggingReorder = false;
-      suppressClick = false;
+      suppressClickUntil = 0;
+      suppressClickScope = null;
     }
   }
 
@@ -324,8 +463,9 @@ const initTrackSort = enableTrackSort;
 if (typeof window !== 'undefined') {
   window.enableTrackSort = enableTrackSort;
   window.initTrackSort = initTrackSort;
+  window.syncPlaybackQueueIndex = syncPlaybackQueueIndex;
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { TRACK_SORT_MODES, sortTracks, backfillAddedAt, enableTrackSort, initTrackSort };
+  module.exports = { TRACK_SORT_MODES, sortTracks, backfillAddedAt, enableTrackSort, initTrackSort, syncPlaybackQueueIndex };
 }

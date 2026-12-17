@@ -19,7 +19,7 @@
       --muted: #9b9ba8;
       --soft: rgba(255, 255, 255, 0.06);
       --soft-hover: rgba(255, 255, 255, 0.11);
-      --accent: #B69DF8;
+      --accent: #A995FF;
       --accent-ink: #12101a;
       --cta-bg: #ffffff;
       --cta-ink: #0d0d10;
@@ -1023,13 +1023,13 @@
           <button class="lang-pill" type="button" data-quick-lang="ru" translate="no"><span class="lang-code-badge">RU</span> Русский</button>
           <button class="lang-pill" type="button" data-quick-lang="en" translate="no"><span class="lang-code-badge">EN</span> English</button>
           <div class="lang-more-wrap">
-            <button class="lang-pill" id="langBtn" type="button">
+            <button class="lang-pill" id="langBtn" type="button" aria-haspopup="listbox" aria-expanded="false">
               <span id="langBtnLabel" data-i18n>Other language</span>
               <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M7 10l5 5 5-5z"/></svg>
             </button>
             <div id="langMenu" class="is-hidden">
-              <input type="text" id="langSearch" placeholder="Search language..." data-i18n-attr="placeholder" autocomplete="off">
-              <div id="langList"></div>
+              <input type="text" id="langSearch" placeholder="Search language..." data-i18n-attr="placeholder" autocomplete="off" aria-label="Search language">
+              <div id="langList" role="listbox"></div>
             </div>
           </div>
         </div>
@@ -1100,16 +1100,16 @@
           <div class="section-block">
             <div class="section-label" data-i18n>Accent color</div>
             <div class="swatches" role="radiogroup" aria-label="Accent color">
-              <button class="swatch active" type="button" data-color="#B69DF8" style="background:#B69DF8" title="Purple" aria-label="Purple"></button>
-              <button class="swatch" type="button" data-color="#7AA7FF" style="background:#7AA7FF" title="Blue" aria-label="Blue"></button>
-              <button class="swatch" type="button" data-color="#56C5C5" style="background:#56C5C5" title="Teal" aria-label="Teal"></button>
-              <button class="swatch" type="button" data-color="#6DD58C" style="background:#6DD58C" title="Green" aria-label="Green"></button>
-              <button class="swatch" type="button" data-color="#F5B83D" style="background:#F5B83D" title="Amber" aria-label="Amber"></button>
-              <button class="swatch" type="button" data-color="#F28B82" style="background:#F28B82" title="Red" aria-label="Red"></button>
-              <button class="swatch" type="button" data-color="#F48FB1" style="background:#F48FB1" title="Pink" aria-label="Pink"></button>
+              <button class="swatch active" type="button" role="radio" aria-checked="true" data-color="#A995FF" style="background:#A995FF" title="Purple" aria-label="Purple"></button>
+              <button class="swatch" type="button" role="radio" aria-checked="false" data-color="#7AA7FF" style="background:#7AA7FF" title="Blue" aria-label="Blue"></button>
+              <button class="swatch" type="button" role="radio" aria-checked="false" data-color="#56C5C5" style="background:#56C5C5" title="Teal" aria-label="Teal"></button>
+              <button class="swatch" type="button" role="radio" aria-checked="false" data-color="#6DD58C" style="background:#6DD58C" title="Green" aria-label="Green"></button>
+              <button class="swatch" type="button" role="radio" aria-checked="false" data-color="#F5B83D" style="background:#F5B83D" title="Amber" aria-label="Amber"></button>
+              <button class="swatch" type="button" role="radio" aria-checked="false" data-color="#F28B82" style="background:#F28B82" title="Red" aria-label="Red"></button>
+              <button class="swatch" type="button" role="radio" aria-checked="false" data-color="#F48FB1" style="background:#F48FB1" title="Pink" aria-label="Pink"></button>
               <label class="swatch-custom" title="Custom color">
                 +
-                <input type="color" id="customAccentInput" value="#B69DF8" aria-label="Custom color">
+                <input type="color" id="customAccentInput" value="#A995FF" aria-label="Custom color">
               </label>
             </div>
           </div>
@@ -1154,7 +1154,7 @@
               <div class="row-title" data-i18n>Discord Rich Presence</div>
               <div class="row-sub" id="discordSub" data-i18n>Show what you're listening to on your Discord profile</div>
             </div>
-            <button class="sw" type="button" role="switch" aria-checked="false" id="discordSwitch"></button>
+            <button class="sw on" type="button" role="switch" aria-checked="true" id="discordSwitch"></button>
           </div>
 
           <div class="toggle-row">
@@ -1222,31 +1222,50 @@
           }
         },
         set(key, value) {
-          try { localStorage.setItem(key, String(value)); } catch {}
+          try {
+            localStorage.setItem(key, String(value));
+            return true;
+          } catch {
+            return false;
+          }
         },
         async serverPort() {
-          if (api && api.getServerPort) {
+          if (api && typeof api.getServerPort === 'function') {
             try { return await api.getServerPort(); } catch {}
           }
           return null;
         },
-        finish(detail) {
-          if (api && api.welcomeFinish) api.welcomeFinish(detail);
+        async finish(detail) {
+          if (api && typeof api.welcomeFinish === 'function') {
+            try {
+              await api.welcomeFinish(detail);
+              return;
+            } catch (err) {
+              console.warn('welcomeFinish IPC failed, falling back to index.html:', err);
+            }
+          }
+          try { window.location.replace('index.html'); } catch {}
         },
         discordSetEnabled(on) {
-          if (api && api.discordRpcSetEnabled) api.discordRpcSetEnabled(on);
+          if (api && typeof api.discordRpcSetEnabled === 'function') {
+            try { api.discordRpcSetEnabled(on); } catch {}
+          }
         },
         async discordConnected() {
-          if (api && api.discordRpcGetConnected) {
+          if (api && typeof api.discordRpcGetConnected === 'function') {
             try { return !!(await api.discordRpcGetConnected()); } catch {}
           }
           return false;
         },
         setTrayOnClose(on) {
-          if (api && api.setTrayOnClose) api.setTrayOnClose(on);
+          if (api && typeof api.setTrayOnClose === 'function') {
+            try { api.setTrayOnClose(on); } catch {}
+          }
         },
         setOfflineSave(on) {
-          if (api && api.setOfflineSave) api.setOfflineSave(on);
+          if (api && typeof api.setOfflineSave === 'function') {
+            try { api.setOfflineSave(on); } catch {}
+          }
         }
       };
 
@@ -1256,16 +1275,17 @@
       let busy = false;
       let finished = false;
 
+      const initialDiscord = bridge.get('devsize_discord_rpc', 'true') !== 'false';
       const setupState = {
-        uiStyle: 'flow',
-        themeMode: 'dark',
-        themeAccent: '#B69DF8',
+        uiStyle: ['flow', 'glass', 'minimal', 'studio'].includes(bridge.get('jeem_ui_style', 'flow')) ? bridge.get('jeem_ui_style', 'flow') : 'flow',
+        themeMode: ['dark', 'light', 'auto'].includes(bridge.get('jeem_theme_mode', 'dark')) ? bridge.get('jeem_theme_mode', 'dark') : 'dark',
+        themeAccent: bridge.get('jeem_theme_accent', '#A995FF') || '#A995FF',
         toggles: {
-          jeem_offline_save: true,
-          jeem_tray_on_close: false,
-          jeem_perf_mode: false
+          jeem_offline_save: bridge.get('jeem_offline_save', '1') !== '0',
+          jeem_tray_on_close: bridge.get('jeem_tray_on_close', 'false') === 'true',
+          jeem_perf_mode: bridge.get('jeem_perf_mode', '0') === '1'
         },
-        discord: false
+        discord: initialDiscord
       };
 
       const card = document.getElementById('welcomeCard');
@@ -1357,18 +1377,41 @@
       });
 
       swatches.forEach((sw) => {
+        const isMatch = (sw.dataset.color || '').toLowerCase() === setupState.themeAccent.toLowerCase();
+        sw.classList.toggle('active', isMatch);
+        sw.setAttribute('aria-checked', isMatch ? 'true' : 'false');
         sw.addEventListener('click', () => {
           setupState.themeAccent = sw.dataset.color;
-          swatches.forEach((s) => s.classList.toggle('active', s === sw));
+          swatches.forEach((s) => {
+            const on = s === sw;
+            s.classList.toggle('active', on);
+            s.setAttribute('aria-checked', on ? 'true' : 'false');
+          });
           if (customAccentInput) customAccentInput.value = setupState.themeAccent;
           applyAppearancePreview();
         });
       });
 
+      styleCards.forEach((b) => {
+        const on = b.dataset.style === setupState.uiStyle;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+
+      modeBtns.forEach((b) => {
+        const on = b.dataset.mode === setupState.themeMode;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+
       if (customAccentInput) {
+        customAccentInput.value = setupState.themeAccent;
         customAccentInput.addEventListener('input', (e) => {
           setupState.themeAccent = e.target.value;
-          swatches.forEach((s) => s.classList.remove('active'));
+          swatches.forEach((s) => {
+            s.classList.remove('active');
+            s.setAttribute('aria-checked', 'false');
+          });
           applyAppearancePreview();
         });
       }
@@ -1376,6 +1419,10 @@
       // ---- Essentials Toggles ----
       document.querySelectorAll('.sw[data-key]').forEach((sw) => {
         const key = sw.dataset.key;
+        const initOn = !!setupState.toggles[key];
+        sw.classList.toggle('on', initOn);
+        sw.setAttribute('aria-checked', initOn ? 'true' : 'false');
+        if (key === 'jeem_perf_mode') document.body.classList.toggle('perf', initOn);
         sw.addEventListener('click', () => {
           const on = sw.classList.toggle('on');
           sw.setAttribute('aria-checked', on ? 'true' : 'false');
@@ -1389,13 +1436,20 @@
 
       const discordSwitch = document.getElementById('discordSwitch');
       const discordSub = document.getElementById('discordSub');
+      let activeLangDict = {};
       const trLocal = (s) => {
-        const curLang = (document.documentElement.lang || bridge.get('jeem_ui_lang', 'en') || 'en').toLowerCase();
-        if (curLang === 'ru' && window.__jeemTranslate) {
+        const curLang = (document.documentElement.lang || bridge.get('jeem_ui_lang', 'en') || 'en');
+        if (curLang.toLowerCase() === 'ru' && window.__jeemTranslate) {
           return window.__jeemTranslate(s) || (window.JEEM_RU_DICT && window.JEEM_RU_DICT[s]) || s;
         }
+        if (activeLangDict && activeLangDict[s]) return activeLangDict[s];
         return s;
       };
+
+      if (discordSwitch) {
+        discordSwitch.classList.toggle('on', setupState.discord);
+        discordSwitch.setAttribute('aria-checked', setupState.discord ? 'true' : 'false');
+      }
 
       async function refreshDiscord() {
         if (!setupState.discord) {
@@ -1425,7 +1479,11 @@
             const disk = Object.assign({}, api.storageInitSync() || {}, extra || {});
             api.storageSaveSync(disk);
           }
-        } catch {}
+          return { ok: true };
+        } catch (err) {
+          console.warn('flushWelcomeStorage failed:', err);
+          return { ok: false, error: err };
+        }
       }
 
       function persistChoices() {
@@ -1441,11 +1499,15 @@
           devsize_discord_rpc: setupState.discord ? 'true' : 'false',
           jeem_welcome_done: '1'
         };
-        Object.entries(entries).forEach(([k, v]) => bridge.set(k, v));
-        flushWelcomeStorage(entries);
+        let localOk = true;
+        Object.entries(entries).forEach(([k, v]) => {
+          if (!bridge.set(k, v)) localOk = false;
+        });
+        const diskRes = flushWelcomeStorage(entries);
         bridge.setOfflineSave(setupState.toggles.jeem_offline_save);
         bridge.setTrayOnClose(setupState.toggles.jeem_tray_on_close);
         bridge.discordSetEnabled(setupState.discord);
+        return localOk || diskRes.ok;
       }
 
       finishBtn.addEventListener('click', () => {
@@ -1453,7 +1515,10 @@
         finished = true;
         finishBtn.disabled = true;
 
-        persistChoices();
+        const savedOk = persistChoices();
+        if (!savedOk) {
+          console.warn('Welcome settings could not be saved to storage; continuing to app.');
+        }
         finishBtnText.textContent = trLocal('All Set!');
         finishBtnIcon.innerHTML = '<path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/>';
 
@@ -1475,10 +1540,16 @@
       document.getElementById('skipBtn').addEventListener('click', () => {
         if (finished) return;
         finished = true;
+        const curLang = document.documentElement.lang || bridge.get('jeem_ui_lang', 'en') || 'en';
+        bridge.set('jeem_ui_lang', curLang);
+        bridge.set('jeem_welcome_done', '1');
         flushWelcomeStorage({
-          jeem_ui_lang: document.documentElement.lang || bridge.get('jeem_ui_lang', 'en') || 'en',
+          jeem_ui_lang: curLang,
           jeem_welcome_done: '1'
         });
+        if (setupState.discord !== initialDiscord) {
+          bridge.discordSetEnabled(initialDiscord);
+        }
         card.classList.add('closing');
         setTimeout(() => bridge.finish({ skipped: true }), 260);
       });
@@ -1487,8 +1558,12 @@
       const winControls = document.getElementById('winControls');
       winControls.classList.toggle('no-api', !(api && api.closeWindow));
       if (api && api.platform === 'darwin') winControls.style.display = 'none';
-      document.getElementById('winMinBtn').addEventListener('click', () => api && api.minimizeWindow && api.minimizeWindow());
-      document.getElementById('winCloseBtn').addEventListener('click', () => api && api.closeWindow && api.closeWindow());
+      document.getElementById('winMinBtn').addEventListener('click', () => {
+        try { if (api && typeof api.minimizeWindow === 'function') api.minimizeWindow(); } catch {}
+      });
+      document.getElementById('winCloseBtn').addEventListener('click', () => {
+        try { if (api && typeof api.closeWindow === 'function') api.closeWindow(); } catch {}
+      });
 
       // ---- Language Switcher (Instant RU/EN + full list) ----
       const TRANSLATION_LANGUAGES = [
@@ -1536,12 +1611,97 @@
         });
       }
 
+      const STATIC_WELCOME_I18N = {
+        uk: {
+          'Skip': 'Пропустити', 'Welcome to Jeem': 'Ласкаво просимо в Jeem',
+          "Your music, your wave, your style. Let's set things up in a few seconds.": 'Твоя музика, твоя хвиля, твій стиль. Налаштуймо все за кілька секунд.',
+          'Other language': 'Інша мова', 'Search language...': 'Пошук мови...', 'Get started': 'Почати',
+          'Sign in with Google': 'Увійти через Google',
+          'Or continue as a guest. You can sign in with Google later from your profile.': 'Або продовж як гість. Увійти через Google можна пізніше в профілі.',
+          'Choose your look': 'Обери свій стиль', 'Pick an interface style, theme, and accent color. Changes apply live.': 'Обери стиль інтерфейсу, тему й акцентний колір. Зміни видно одразу.',
+          'Interface style': 'Стиль інтерфейсу', 'Soft accents': "М'які акценти", 'Frosted glass': 'Матове скло', 'Monochrome': 'Монохром', 'Dense rows': 'Щільні рядки',
+          'Theme mode': 'Тема', 'Dark': 'Темна', 'Light': 'Світла', 'Auto (cover)': 'Авто (обкладинка)', 'Accent color': 'Акцентний колір',
+          'Back': 'Назад', 'Continue': 'Далі', 'Quick setup': 'Швидке налаштування', 'Everything here can be changed later in Settings.': 'Усе це можна змінити пізніше в Налаштуваннях.',
+          'Save liked tracks offline': 'Зберігати вподобані треки офлайн', 'Automatically cache liked songs for offline listening': 'Автоматично кешувати лайкнуті пісні для офлайн-прослуховування',
+          'Discord Rich Presence': 'Статус у Discord', "Show what you're listening to on your Discord profile": 'Показувати в профілі Discord, що ти слухаєш',
+          'Minimize to tray on close': 'Згортати в трей при закритті', 'Keep playing in the background when you close the window': 'Продовжувати відтворення у фоні після закриття вікна',
+          'Performance mode': 'Режим продуктивності', 'Turn off blur and heavy animations on slower computers': 'Вимкнути розмиття та важкі анімації на слабких ПК',
+          'Open Jeem': 'Відкрити Jeem', 'All Set!': 'Готово!'
+        },
+        be: {
+          'Skip': 'Прапусціць', 'Welcome to Jeem': 'Вітаем у Jeem',
+          "Your music, your wave, your style. Let's set things up in a few seconds.": 'Твая музыка, твая хваля, твой стыль. Наладзім усё за некалькі секунд.',
+          'Other language': 'Іншая мова', 'Search language...': 'Пошук мовы...', 'Get started': 'Пачаць',
+          'Sign in with Google': 'Увайсці праз Google',
+          'Or continue as a guest. You can sign in with Google later from your profile.': 'Або працягні як госць. Увайсці праз Google можна пазней у профілі.',
+          'Choose your look': 'Выберы свой выгляд', 'Pick an interface style, theme, and accent color. Changes apply live.': 'Выберы стыль інтэрфейсу, тэму і акцэнтны колер.',
+          'Interface style': 'Стыль інтэрфейсу', 'Theme mode': 'Тэма', 'Dark': 'Цёмная', 'Light': 'Светлая', 'Auto (cover)': 'Аўта (вокладка)', 'Accent color': 'Акцэнтны колер',
+          'Back': 'Назад', 'Continue': 'Далей', 'Quick setup': 'Хуткая налада', 'Everything here can be changed later in Settings.': 'Усё гэта можна змяніць пазней у Наладах.',
+          'Open Jeem': 'Адкрыць Jeem', 'All Set!': 'Гатова!'
+        },
+        de: {
+          'Skip': 'Überspringen', 'Welcome to Jeem': 'Willkommen bei Jeem',
+          "Your music, your wave, your style. Let's set things up in a few seconds.": 'Deine Musik, deine Welle, dein Stil. In wenigen Sekunden eingerichtet.',
+          'Other language': 'Andere Sprache', 'Search language...': 'Sprache suchen...', 'Get started': 'Loslegen',
+          'Sign in with Google': 'Mit Google anmelden',
+          'Or continue as a guest. You can sign in with Google later from your profile.': 'Oder als Gast fortfahren. Google-Anmeldung ist später im Profil möglich.',
+          'Choose your look': 'Wähle deinen Stil', 'Pick an interface style, theme, and accent color. Changes apply live.': 'Wähle Stil, Design und Akzentfarbe. Änderungen gelten sofort.',
+          'Interface style': 'Oberflächenstil', 'Theme mode': 'Designmodus', 'Dark': 'Dunkel', 'Light': 'Hell', 'Auto (cover)': 'Auto (Cover)', 'Accent color': 'Akzentfarbe',
+          'Back': 'Zurück', 'Continue': 'Weiter', 'Quick setup': 'Schnelleinrichtung', 'Everything here can be changed later in Settings.': 'Alles kann später in den Einstellungen geändert werden.',
+          'Open Jeem': 'Jeem öffnen', 'All Set!': 'Fertig!'
+        },
+        fr: {
+          'Skip': 'Passer', 'Welcome to Jeem': 'Bienvenue sur Jeem',
+          "Your music, your wave, your style. Let's set things up in a few seconds.": 'Votre musique, votre onde, votre style. Configurons tout en quelques secondes.',
+          'Other language': 'Autre langue', 'Search language...': 'Rechercher une langue...', 'Get started': 'Commencer',
+          'Sign in with Google': 'Se connecter avec Google',
+          'Choose your look': 'Choisissez votre style', 'Interface style': "Style d'interface", 'Theme mode': 'Thème', 'Dark': 'Sombre', 'Light': 'Clair', 'Accent color': "Couleur d'accent",
+          'Back': 'Retour', 'Continue': 'Continuer', 'Quick setup': 'Configuration rapide', 'Open Jeem': 'Ouvrir Jeem', 'All Set!': 'Prêt !'
+        },
+        es: {
+          'Skip': 'Omitir', 'Welcome to Jeem': 'Bienvenido a Jeem',
+          "Your music, your wave, your style. Let's set things up in a few seconds.": 'Tu música, tu onda, tu estilo. Configuremos todo en unos segundos.',
+          'Other language': 'Otro idioma', 'Search language...': 'Buscar idioma...', 'Get started': 'Empezar',
+          'Sign in with Google': 'Iniciar sesión con Google',
+          'Choose your look': 'Elige tu estilo', 'Interface style': 'Estilo de interfaz', 'Theme mode': 'Tema', 'Dark': 'Oscuro', 'Light': 'Claro', 'Accent color': 'Color de acento',
+          'Back': 'Atrás', 'Continue': 'Continuar', 'Quick setup': 'Ajuste rápido', 'Open Jeem': 'Abrir Jeem', 'All Set!': '¡Listo!'
+        }
+      };
+
+      let applyLangSeq = 0;
+
+      function closeLangMenu(restoreFocus) {
+        if (!langMenu.classList.contains('is-hidden')) {
+          langMenu.classList.add('is-hidden');
+          langBtn.setAttribute('aria-expanded', 'false');
+          if (restoreFocus) langBtn.focus();
+        }
+      }
+
+      function applyDictToDom(dict, elements, attrElements) {
+        elements.forEach((el) => {
+          if (el._origText) el.textContent = (dict && dict[el._origText]) || el._origText;
+        });
+        attrElements.forEach((el) => {
+          const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
+          const orig = el._origAttrs && el._origAttrs[attr];
+          if (orig) el.setAttribute(attr, (dict && dict[orig]) || orig);
+        });
+      }
+
       async function applyLanguage(lang) {
+        const seq = ++applyLangSeq;
         rememberOriginals();
         bridge.set('jeem_ui_lang', lang);
         document.documentElement.lang = lang;
+        document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
 
         quickLangBtns.forEach((b) => b.classList.toggle('active', b.dataset.quickLang === lang));
+        langList.querySelectorAll('.lang-option').forEach((opt) => {
+          const sel = opt.dataset.value === lang;
+          opt.classList.toggle('selected', sel);
+          opt.setAttribute('aria-selected', sel ? 'true' : 'false');
+        });
         const isQuick = lang === 'ru' || lang === 'en';
         langBtn.classList.toggle('active', !isQuick);
         const found = TRANSLATION_LANGUAGES.find((l) => l.code === lang);
@@ -1558,32 +1718,33 @@
         const attrElements = document.querySelectorAll('[data-i18n-attr]');
 
         if (lang === 'en') {
+          activeLangDict = {};
           if (window.__jeemI18n && window.__jeemI18n.sync) window.__jeemI18n.sync();
-          elements.forEach((el) => { if (el._origText) el.textContent = el._origText; });
-          attrElements.forEach((el) => {
-            const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
-            if (el._origAttrs && el._origAttrs[attr]) el.setAttribute(attr, el._origAttrs[attr]);
-          });
+          applyDictToDom(null, elements, attrElements);
+          refreshDiscord();
           return;
         }
 
         if (lang === 'ru') {
-          const dict = window.JEEM_RU_DICT || {};
-          elements.forEach((el) => {
-            if (el._origText) el.textContent = dict[el._origText] || el._origText;
-          });
-          attrElements.forEach((el) => {
-            const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
-            const orig = el._origAttrs && el._origAttrs[attr];
-            if (orig) el.setAttribute(attr, dict[orig] || orig);
-          });
+          activeLangDict = window.JEEM_RU_DICT || {};
+          applyDictToDom(activeLangDict, elements, attrElements);
           if (window.__jeemI18n && window.__jeemI18n.sync) window.__jeemI18n.sync();
+          refreshDiscord();
           return;
         }
 
+        // Load cached or static fallback dictionary immediately so non-RU/EN languages work offline without stale text
+        let cachedMap = {};
+        try {
+          const rawCache = bridge.get('jeem_welcome_i18n_' + lang, null);
+          if (rawCache) cachedMap = JSON.parse(rawCache) || {};
+        } catch {}
+        activeLangDict = Object.assign({}, STATIC_WELCOME_I18N[lang] || {}, cachedMap);
+        applyDictToDom(activeLangDict, elements, attrElements);
         if (window.__jeemI18n && window.__jeemI18n.sync) window.__jeemI18n.sync();
+        refreshDiscord();
 
-        // Other languages via local i18n-batch endpoint
+        // Fetch complete translations from local i18n-batch endpoint if available
         const texts = [];
         elements.forEach((el) => { if (el._origText && !texts.includes(el._origText)) texts.push(el._origText); });
         attrElements.forEach((el) => {
@@ -1593,7 +1754,7 @@
         });
         try {
           const port = await bridge.serverPort();
-          if (!port) return;
+          if (!port || seq !== applyLangSeq || document.documentElement.lang !== lang) return;
           const res = await fetch(`http://127.0.0.1:${port}/api/i18n-batch`, {
             method: 'POST',
             headers: {
@@ -1602,19 +1763,19 @@
             },
             body: JSON.stringify({ target: lang, texts })
           });
+          if (!res.ok || seq !== applyLangSeq || document.documentElement.lang !== lang) return;
           const data = await res.json();
+          if (seq !== applyLangSeq || document.documentElement.lang !== lang) return;
           if (data && data.success && Array.isArray(data.translations)) {
-            const map = {};
-            texts.forEach((orig, idx) => { map[orig] = data.translations[idx] || orig; });
-            elements.forEach((el) => { if (el._origText && map[el._origText]) el.textContent = map[el._origText]; });
-            attrElements.forEach((el) => {
-              const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
-              const orig = el._origAttrs && el._origAttrs[attr];
-              if (orig && map[orig]) el.setAttribute(attr, map[orig]);
-            });
+            const map = Object.assign({}, activeLangDict);
+            texts.forEach((orig, idx) => { map[orig] = data.translations[idx] || map[orig] || orig; });
+            activeLangDict = map;
+            bridge.set('jeem_welcome_i18n_' + lang, JSON.stringify(map));
+            applyDictToDom(map, elements, attrElements);
+            refreshDiscord();
           }
         } catch (e) {
-          console.warn('Welcome i18n-batch failed:', e);
+          console.warn('Welcome i18n-batch fallback active:', e);
         }
       }
 
@@ -1627,6 +1788,8 @@
         const opt = document.createElement('button');
         opt.type = 'button';
         opt.className = 'lang-option';
+        opt.setAttribute('role', 'option');
+        opt.setAttribute('aria-selected', 'false');
         opt.dataset.value = item.code;
         opt.setAttribute('translate', 'no');
         const badge = document.createElement('span');
@@ -1635,7 +1798,7 @@
         opt.append(badge, ' ' + item.name);
         opt.addEventListener('click', (e) => {
           e.stopPropagation();
-          langMenu.classList.add('is-hidden');
+          closeLangMenu(false);
           applyLanguage(item.code);
         });
         frag.appendChild(opt);
@@ -1645,6 +1808,7 @@
       langBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const isOpen = !langMenu.classList.toggle('is-hidden');
+        langBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
         if (isOpen && langSearch) {
           langSearch.value = '';
           langList.querySelectorAll('.lang-option').forEach((o) => { o.style.display = ''; });
@@ -1663,18 +1827,40 @@
       langSearch.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
           e.stopPropagation();
-          langMenu.classList.add('is-hidden');
+          closeLangMenu(true);
         } else if (e.key === 'Enter') {
           e.preventDefault();
           const first = langList.querySelector('.lang-option:not([style*="display: none"])');
           if (first) first.click();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          const first = langList.querySelector('.lang-option:not([style*="display: none"])');
+          if (first) first.focus();
         }
       });
-      document.addEventListener('click', () => langMenu.classList.add('is-hidden'));
+      langList.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          const visible = [...langList.querySelectorAll('.lang-option')].filter((o) => o.style.display !== 'none');
+          const idx = visible.indexOf(document.activeElement);
+          if (idx !== -1) {
+            e.preventDefault();
+            const next = visible[(idx + (e.key === 'ArrowDown' ? 1 : visible.length - 1)) % visible.length];
+            if (next) next.focus();
+          }
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !langMenu.classList.contains('is-hidden')) {
+          e.stopPropagation();
+          closeLangMenu(true);
+        }
+      });
+      document.addEventListener('click', () => closeLangMenu(false));
 
       const storedLang = bridge.get('jeem_ui_lang', null);
       const initialLang = storedLang || (/^ru\b/i.test(navigator.language || '') ? 'ru' : 'en');
       applyLanguage(initialLang);
+      refreshDiscord();
 
       // ---- Google Sync Sign-in ----
       (function initGoogleSync() {
@@ -1694,38 +1880,49 @@
           note.textContent = trLocal(s);
         };
         btn.addEventListener('click', async () => {
-          const st = await api.gsyncStatus();
-          if (!st || !st.configured) { say('Google sign-in is not configured in this build'); return; }
-          btn.disabled = true;
-          say('Finish signing in in your browser');
-          const r = await api.gsyncLogin();
-          if (!r || !r.success) { say((r && r.error) || 'Google sign-in failed'); btn.disabled = false; return; }
-          say('Looking for your account...');
-          const p = await api.gsyncPull();
-          if (p && p.success && p.exists) {
-            try {
-              const payload = JSON.parse(p.data);
-              const src = payload.localStorage || payload;
-              const store = {};
-              Object.keys(src).forEach((k) => {
-                if (!LOCAL_ONLY.has(k) && src[k] !== null && src[k] !== undefined) {
-                  store[k] = typeof src[k] === 'string' ? src[k] : JSON.stringify(src[k]);
-                }
-              });
-              store.jeem_gsync_last = JSON.stringify({ hash: '', cloudModified: p.modifiedTime || '', at: Date.now() });
-              try { localStorage.clear(); } catch {}
-              api.storageSaveSync(store);
-              say('Account restored from the cloud. Restarting...');
-              setTimeout(() => api.welcomeFinish({ skipped: true }), 450);
-              return;
-            } catch {
-              say('Cloud data is damaged');
+          try {
+            const st = await api.gsyncStatus();
+            if (!st || !st.configured) { say('Google sign-in is not configured in this build'); return; }
+            btn.disabled = true;
+            say('Finish signing in in your browser');
+            const r = await api.gsyncLogin();
+            if (!r || !r.success) { say((r && r.error) || 'Google sign-in failed'); btn.disabled = false; return; }
+            say('Looking for your account...');
+            const p = await api.gsyncPull();
+            if (p && p.success && p.exists) {
+              try {
+                const payload = JSON.parse(p.data);
+                const src = payload.localStorage || payload;
+                const store = {};
+                Object.keys(src).forEach((k) => {
+                  if (!LOCAL_ONLY.has(k) && src[k] !== null && src[k] !== undefined) {
+                    store[k] = typeof src[k] === 'string' ? src[k] : JSON.stringify(src[k]);
+                  }
+                });
+                store.jeem_welcome_done = '1';
+                store.jeem_gsync_last = JSON.stringify({ hash: '', cloudModified: p.modifiedTime || '', at: Date.now() });
+                try {
+                  localStorage.clear();
+                  Object.entries(store).forEach(([k, v]) => {
+                    try { localStorage.setItem(k, v); } catch {}
+                  });
+                } catch {}
+                if (typeof api.storageSaveSync === 'function') api.storageSaveSync(store);
+                say('Account restored from the cloud. Restarting...');
+                setTimeout(() => bridge.finish({ skipped: true }), 450);
+                return;
+              } catch {
+                say('Cloud data is damaged');
+              }
+            } else if (p && p.success) {
+              say('Signed in. No saved account yet, set up Jeem and it will be saved to your Google Drive.');
+              btn.style.display = 'none';
+            } else {
+              say((p && p.error) || 'Google sign-in failed');
             }
-          } else if (p && p.success) {
-            say('Signed in. No saved account yet, set up Jeem and it will be saved to your Google Drive.');
-            btn.style.display = 'none';
-          } else {
-            say((p && p.error) || 'Google sign-in failed');
+          } catch (err) {
+            console.warn('Google sync error:', err);
+            say('Google sign-in failed');
           }
           btn.disabled = false;
         });

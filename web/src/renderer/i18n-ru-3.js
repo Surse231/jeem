@@ -92,5 +92,10 @@ window.JEEM_RU_DICT = Object.assign(window.JEEM_RU_DICT || {}, {
   "Sort by": "Сортировать по",
   "Name": "Имя",
   "Recently added": "Недавно добавленные",
-  "Most played": "Самые прослушиваемые"
+  "Most played": "Самые прослушиваемые",
+  "Manual": "Вручную",
+  "Custom API key": "Свой ключ API",
+  "API key & secret": "Ключ и секрет API",
+  "Unblock": "Разблокировать",
+  "Blocked": "Заблокировано"
 });

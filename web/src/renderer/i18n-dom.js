@@ -1,10 +1,39 @@
 // Russian interface: translates every visible text, tooltip (title), aria-label and placeholder on the page,
-// including elements created later. Original English text is remembered, so switching language restores it.
+// including elements created later. Original English text is remembered in WeakMaps so detached nodes can be GC'd.
 (() => {
   'use strict';
 
   const lang = () => localStorage.getItem('jeem_ui_lang') || 'en';
-  const dict = () => (window.BUILTIN_UI_DICT && window.BUILTIN_UI_DICT.ru) || window.JEEM_RU_DICT || {};
+
+  let dictVersion = 0;
+  let cachedBuiltinRef = null;
+  let cachedRuRef = null;
+  let cachedMergedVersion = -1;
+  let cachedMergedDict = {};
+
+  window.__jeemBumpRuDict = () => {
+    dictVersion++;
+  };
+
+  function dict() {
+    const builtin = (window.BUILTIN_UI_DICT && window.BUILTIN_UI_DICT.ru) || null;
+    const extra = window.JEEM_RU_DICT || null;
+    if (!builtin && !extra) return {};
+    if (!builtin) return extra;
+    if (!extra) return builtin;
+    if (
+      builtin === cachedBuiltinRef &&
+      extra === cachedRuRef &&
+      dictVersion === cachedMergedVersion
+    ) {
+      return cachedMergedDict;
+    }
+    cachedBuiltinRef = builtin;
+    cachedRuRef = extra;
+    cachedMergedVersion = dictVersion;
+    cachedMergedDict = Object.assign({}, builtin, extra);
+    return cachedMergedDict;
+  }
 
   const plural = (n, one, few, many) => {
     const a = n % 10;
@@ -31,13 +60,18 @@
     [/^(\d+) sec$/, (n) => `${n} с`],
     [/^(\d+) \/ (\d+) lines synced$/, (a, b) => `Синхронизировано строк: ${a} / ${b}`],
     [/^(\d+) tracks? \((.+)\)$/, (n, size) => `${n} ${plural(+n, 'трек', 'трека', 'треков')} (${size.replace(/\bB\b/, 'Б').replace(/KB/, 'КБ').replace(/MB/, 'МБ').replace(/GB/, 'ГБ')})`],
-    [/^(\d+(?:\.\d+)?) (KB|MB|GB)$/, (n, u) => `${n} ${{ KB: 'КБ', MB: 'МБ', GB: 'ГБ' }[u]}`],
+    [/^(\d+(?:\.\d+)?) (B|KB|MB|GB)$/, (n, u) => `${n} ${{ B: 'Б', KB: 'КБ', MB: 'МБ', GB: 'ГБ' }[u]}`],
     [/^Version (.+)$/, (v) => `Версия ${v}`],
-        [/^Added to (.+)$/, (x) => `Добавлено в «${x.replace(/^"|"$/g, '')}»`],
+    [/^Added to (.+)$/, (x) => `Добавлено в «${x.replace(/^"|"$/g, '')}»`],
     [/^Removed from (.+)$/, (x) => `Удалено из «${x.replace(/^"|"$/g, '')}»`],
     [/^Saved to (.+)$/, (x) => `Сохранено в ${x}`],
+    [/^Importing (.+)\.\.\. \((\d+)\/(\d+)\)$/, (name, a, b) => `Импорт «${name}»… (${a}/${b})`],
     [/^Downloading (.+)$/, (x) => `Загрузка: ${x}`],
+    [/^Preparing (.+)\.\.\.$/, (x) => `Подготовка ${x}…`],
+    [/^Encoding (.+)\.\.\.$/, (x) => `Кодирование ${x}…`],
+    [/^Download (MP3|FLAC|WAV|M4A|OPUS|OGG)$/i, (f) => `Скачать ${f.toUpperCase()}`],
     [/^Imported (\d+) tracks?$/, (n) => `Импортировано треков: ${n}`],
+    [/^First (\d+) tracks imported(.*)$/, (n) => `Импортированы первые ${n} треков (лимит публичной ссылки)`],
     [/^Search results for "(.+)"$/, (q) => `Результаты поиска по запросу «${q}»`],
     [/^(\d+) tracks not found$/, (n) => `Не найдено треков: ${n}`],
     [/^Removed (\d+) tracks?$/, (n) => `Удалено треков: ${n}`],
@@ -60,6 +94,11 @@
     [/^Found (\d+) liked tracks$/, (n) => `Найдено любимых треков: ${n}`],
     [/^Found (\d+) playlists \((\d+) tracks\)$/, (a, b) => `Найдено плейлистов: ${a} (треков: ${b})`],
     [/^Blocked track "(.+)"$/, (t) => `Трек «${t}» заблокирован`],
+    [/^Unblocked track "(.+)"$/, (t) => `Трек «${t}» разблокирован`],
+    [/^Blocked artist "(.+)"$/, (a) => `Артист «${a}» заблокирован`],
+    [/^Unblocked artist "(.+)"$/, (a) => `Артист «${a}» разблокирован`],
+    [/^Artist "(.+)" blocked$/, (a) => `Артист «${a}» заблокирован`],
+    [/^Artist "(.+)" unblocked$/, (a) => `Артист «${a}» разблокирован`],
     [/^Click to unblock (.+)$/, (t) => `Нажмите, чтобы разблокировать: ${t}`],
     [/^Delete playlist "(.+)"\? This action cannot be undone\.$/, (p) => `Удалить плейлист «${p}»? Это действие нельзя отменить.`],
     [/^(.+) • buffering stream$/, (a) => `${a} • буферизация потока`],
@@ -74,7 +113,6 @@
     [/^([\d.,\s\u00a0]+[KMB]?) fans$/, (n) => `Фанатов: ${n}`],
     [/^Artist • ([\d.,]+[KMB]?) monthly listeners$/, (n) => `Артист • слушателей за месяц: ${n}`],
     [/^([\d.,]+[KMB]?) monthly listeners$/, (n) => `Слушателей за месяц: ${n}`],
-    [/^([\d.,]+[KMB]?) plays$/, (n) => `Прослушиваний: ${n}`],
     [/^([\d.,]+[KMB]?) plays?$/, count('прослушивание', 'прослушивания', 'прослушиваний')],
     [/^(\d+)m ago$/, (n) => `${n} мин назад`],
     [/^(\d+)h ago$/, (n) => `${n} ч назад`],
@@ -156,14 +194,19 @@
     '#playlist-detail-title', '#playlist-detail-desc', '#album-detail-title', '#album-detail-artist',
     '#artist-profile-name', '#artist-profile-bio', '.tv-karaoke-meta',
   ].join(',');
-  // Tooltips are interface text even inside track rows and cards, so only a few places are skipped.
-  const ATTR_EXCLUDE = 'script, style, [translate="no"]';
+  // Tooltips are interface text on buttons, but song/artist/album title tooltips must not be translated.
+  const ATTR_EXCLUDE = [
+    'script', 'style', '[translate="no"]', '[data-i18n-fixed]',
+    '#playbar-title', '#playbar-artist', '#right-panel-title', '#right-panel-artist',
+    '.track-title', '.track-artist', '.track-album', '.sp-card-title', '.sp-card-sub',
+  ].join(',');
+  const KARAOKE_POP_CTX = '[id*="tvk"], [id*="karaoke"], [id*="lyrics"], [class*="tvk"], [class*="karaoke"]';
   // Small caption lines ("By Name", "Album · 2013") may use the caption patterns too.
   const SUB_SEL = '[class*="-sub"], [class$="sub"], [class*="subtitle"]';
   const ATTRS = ['title', 'aria-label', 'placeholder', 'alt'];
 
-  const textOrig = new Map(); // text node -> { en, ru }
-  const attrOrig = new Map(); // element -> { attr: { en, ru } }
+  const textOrig = new WeakMap(); // Text node -> { en, ru }
+  const attrOrig = new WeakMap(); // Element -> { attr: { en, ru } }
 
   function excluded(node) {
     const el = node.nodeType === 1 ? node : node.parentElement;
@@ -175,7 +218,14 @@
     if (rec && node.data === rec.ru) return;
     if (excluded(node)) return;
     const parent = node.parentElement;
-    const tr = translate(node.data, !!(parent && parent.matches(SUB_SEL)));
+    let tr = null;
+    if (node.data && node.data.trim() === 'Pop' && parent && parent.closest(KARAOKE_POP_CTX)) {
+      const lead = node.data.match(/^\s*/)[0];
+      const trail = node.data.match(/\s*$/)[0];
+      tr = lead + (dict()['Pop (karaoke)'] || 'Всплытие') + trail;
+    } else {
+      tr = translate(node.data, !!(parent && parent.matches(SUB_SEL)));
+    }
     if (tr === null) return;
     textOrig.set(node, { en: node.data, ru: tr });
     node.data = tr;
@@ -196,29 +246,60 @@
     }
   }
 
+  const TREE_FILTER = {
+    acceptNode(n) {
+      if (n.nodeType === 1) {
+        const tag = n.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || n.getAttribute('translate') === 'no' || n.hasAttribute('data-i18n-fixed')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  };
+
   function walk(root) {
     if (!root) return;
     if (root.nodeType === 3) return doText(root);
     if (root.nodeType !== 1) return;
+    if (root.tagName === 'SCRIPT' || root.tagName === 'STYLE' || root.getAttribute('translate') === 'no' || root.hasAttribute('data-i18n-fixed')) return;
     doAttrs(root);
-    const tw = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, TREE_FILTER);
     let n = tw.nextNode();
     while (n) {
       if (n.nodeType === 3) doText(n);
-      else if (n.tagName !== 'SCRIPT' && n.tagName !== 'STYLE') doAttrs(n);
+      else doAttrs(n);
       n = tw.nextNode();
     }
   }
 
+  function restoreNodeAttrs(el) {
+    const rec = attrOrig.get(el);
+    if (!rec) return;
+    for (const [a, v] of Object.entries(rec)) {
+      if (el.getAttribute(a) === v.ru) el.setAttribute(a, v.en);
+    }
+    attrOrig.delete(el);
+  }
+
   function restoreEnglish() {
-    for (const [node, rec] of textOrig) {
-      if (node.isConnected && node.data === rec.ru) node.data = rec.en;
+    const root = document.body;
+    if (!root) return;
+    restoreNodeAttrs(root);
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let n = tw.nextNode();
+    while (n) {
+      if (n.nodeType === 3) {
+        const rec = textOrig.get(n);
+        if (rec) {
+          if (n.data === rec.ru) n.data = rec.en;
+          textOrig.delete(n);
+        }
+      } else if (n.nodeType === 1) {
+        restoreNodeAttrs(n);
+      }
+      n = tw.nextNode();
     }
-    textOrig.clear();
-    for (const [el, rec] of attrOrig) {
-      for (const [a, v] of Object.entries(rec)) if (el.isConnected && el.getAttribute(a) === v.ru) el.setAttribute(a, v.en);
-    }
-    attrOrig.clear();
   }
 
   let pending = new Set();
@@ -254,29 +335,26 @@
     }
   });
   function observe() {
+    if (!document.body) return;
     observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
   }
 
   let current = null;
   let dictRef = null;
-  let dictSize = 0;
+  let lastSeenVersion = -1;
   let titleEn = null;
   function sync(force = false) {
     if (!force && (document.hidden || window.__jeemWindowVisible === false)) return;
     const l = lang();
     const d = dict();
-    if (!force && l === current && d === dictRef) return;
-    const size = Object.keys(d).length;
-    if (l === current && size === dictSize) {
-      dictRef = d;
-      return;
-    }
+    if (!force && l === current && d === dictRef && dictVersion === lastSeenVersion) return;
     if (l === current && l !== 'ru') {
       dictRef = d;
+      lastSeenVersion = dictVersion;
       return;
     }
     dictRef = d;
-    dictSize = size;
+    lastSeenVersion = dictVersion;
     observer.disconnect();
     try {
       if (l === 'ru') {

@@ -4,6 +4,7 @@ use serde_json::Value;
 
 const FIELD: &str = "socialIdentity";
 const PREFIX: &str = "dpapi:v1:";
+const SECRET_PREFIX: &str = "dpapi:";
 
 fn valid(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -17,6 +18,9 @@ fn protect(mut bytes: Vec<u8>, encrypt: bool) -> Option<Vec<u8>> {
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     };
 
+    if bytes.is_empty() {
+        return None;
+    }
     let input = CRYPT_INTEGER_BLOB {
         cbData: bytes.len().try_into().ok()?,
         pbData: bytes.as_mut_ptr(),
@@ -42,6 +46,35 @@ fn protect(mut bytes: Vec<u8>, encrypt: bool) -> Option<Vec<u8>> {
 #[cfg(not(windows))]
 fn protect(_: Vec<u8>, _: bool) -> Option<Vec<u8>> {
     None
+}
+
+/// Encrypts an arbitrary secret string with Windows DPAPI and returns a `"dpapi:<base64>"` token.
+pub fn seal_str(secret: &str) -> Option<String> {
+    if secret.is_empty() {
+        return Some(String::new());
+    }
+    if secret.starts_with(SECRET_PREFIX) && open_str(secret).is_some() {
+        return Some(secret.to_string());
+    }
+    let blob = protect(secret.as_bytes().to_vec(), true)?;
+    Some(format!("{SECRET_PREFIX}{}", STANDARD.encode(blob)))
+}
+
+/// Decrypts a `"dpapi:..."` secret string, or transparently returns legacy plaintext values
+/// not yet prefixed with `"dpapi:"` so they can be upgraded on next save.
+pub fn open_str(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return Some(String::new());
+    }
+    if let Some(b64) = value
+        .strip_prefix(PREFIX)
+        .or_else(|| value.strip_prefix(SECRET_PREFIX))
+    {
+        let blob = STANDARD.decode(b64).ok()?;
+        String::from_utf8(protect(blob, false)?).ok()
+    } else {
+        Some(value.to_string())
+    }
 }
 
 fn encode(key: &str) -> Option<String> {
@@ -102,5 +135,20 @@ mod tests {
         assert_eq!(decode(&sealed), Some(key));
         assert!(decode(&sealed[..sealed.len() - 8]).is_none());
         assert!(encode("short").is_none());
+    }
+
+    #[test]
+    fn generic_secret_seal_and_legacy_plaintext_upgrade() {
+        let raw = "socks5://alice:s3cr3t@127.0.0.1:1080";
+        let sealed = seal_str(raw).unwrap();
+        assert!(sealed.starts_with("dpapi:"));
+        assert!(!sealed.contains("s3cr3t"));
+        assert_eq!(open_str(&sealed).as_deref(), Some(raw));
+        // Idempotent when already sealed
+        assert_eq!(seal_str(&sealed).as_deref(), Some(sealed.as_str()));
+        // Legacy plaintext passes through transparently
+        assert_eq!(open_str(raw).as_deref(), Some(raw));
+        assert_eq!(open_str("").as_deref(), Some(""));
+        assert!(open_str("dpapi:not-valid-base64!!!").is_none());
     }
 }

@@ -1,22 +1,126 @@
-// Modular UI Enhancements (Improvements #2, #3, #5 + Accessibility & Focus Trap):
+// Modular UI Enhancements (Improvements #2, #3, #5 + Accessibility, Focus Trap & Orphaned Overlay Cleanup):
 // - Smart empty-state quick-play action in the Player Bar ("Play My Vibe" / "Resume last")
 // - Modal focus trap + Escape dismissal so Tab/Enter never leak to background UI
 // - Accessible keyboard support for #nav-discover and Autoplay switch labeling
 // - Russian localization polish for default "User" account label
+// - Automatic cleanup of orphaned tooltips and ripples when target disconnects or on scroll/view switch
 (() => {
   'use strict';
+
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.offsetParent === null && el.getClientRects().length === 0) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none';
+  }
 
   function getFocusable(container) {
     return Array.from(
       container.querySelectorAll(
         'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
       )
-    ).filter((el) => el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden');
+    ).filter(isElementVisible);
   }
 
   function activeModal() {
-    const modals = Array.from(document.querySelectorAll('.modal-backdrop.visible:not(.hidden)'));
-    return modals.length ? modals[modals.length - 1] : null;
+    const modals = Array.from(document.querySelectorAll('.modal-backdrop.visible:not(.hidden), .modal-backdrop:not(.hidden)'));
+    const visible = modals.filter(isElementVisible);
+    return visible.length ? visible[visible.length - 1] : null;
+  }
+
+  const CLOSE_BTN_SELECTORS = [
+    '#btn-close-tools-modal, #btn-dismiss-tools-modal, button.modal-close-btn, [data-modal-close]',
+    'button[id^="btn-close-"], button[id$="-close"]',
+    'button[id^="btn-cancel-"], button[id$="-cancel"]',
+  ];
+
+  function findModalCloseButton(modal) {
+    for (const sel of CLOSE_BTN_SELECTORS) {
+      const candidates = modal.querySelectorAll(sel);
+      for (const btn of candidates) {
+        if (!btn.disabled && isElementVisible(btn)) return btn;
+      }
+    }
+    return null;
+  }
+
+  // 0. Clear orphaned tooltips & ripples when target disconnects or on scroll/view switch (UI-24).
+  function clearOrphanedOverlays(clearAllRipples = false) {
+    const tooltips = document.querySelectorAll('.jeem-tooltip, .custom-tooltip, .m3-tooltip, [role="tooltip"][data-dynamic]');
+    tooltips.forEach((tip) => {
+      const target = tip._target || tip._anchor || (tip.dataset.forId ? document.getElementById(tip.dataset.forId) : null);
+      if (clearAllRipples || !target || !target.isConnected || !isElementVisible(target)) {
+        tip.classList.remove('visible', 'open', 'active');
+        tip.classList.add('hidden');
+        if (tip.dataset.dynamic === '1' || tip.classList.contains('jeem-tooltip')) {
+          tip.remove();
+        }
+      }
+    });
+
+    const now = Date.now();
+    document.querySelectorAll('.ripple').forEach((rip) => {
+      const host = rip.parentElement;
+      const owner = host && host.parentElement;
+      const age = now - (Number(rip.dataset.bornAt) || 0);
+      if (clearAllRipples || !owner || !owner.isConnected || age > 900) {
+        rip.remove();
+      }
+    });
+  }
+  window.__jeemClearOrphanedOverlays = () => clearOrphanedOverlays(true);
+
+  function initOrphanedUiCleanup() {
+    document.addEventListener('pointerdown', () => {
+      requestAnimationFrame(() => {
+        const now = Date.now();
+        document.querySelectorAll('.ripple').forEach((rip) => {
+          if (!rip.dataset.bornAt) {
+            rip.dataset.bornAt = String(now);
+            setTimeout(() => {
+              if (rip.isConnected) rip.remove();
+            }, 850);
+          }
+        });
+      });
+    }, true);
+
+    let scrollTick = false;
+    document.addEventListener('scroll', () => {
+      if (scrollTick) return;
+      scrollTick = true;
+      requestAnimationFrame(() => {
+        scrollTick = false;
+        clearOrphanedOverlays(false);
+      });
+    }, { capture: true, passive: true });
+
+    window.addEventListener('blur', () => clearOrphanedOverlays(true));
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) clearOrphanedOverlays(true);
+    });
+
+    const mainViews = document.getElementById('main-content') || document.body;
+    if (mainViews) {
+      const viewMo = new MutationObserver((records) => {
+        for (const r of records) {
+          if (r.type === 'attributes' && r.target.classList && r.target.classList.contains('content-view')) {
+            clearOrphanedOverlays(true);
+            break;
+          }
+          if (r.type === 'childList' && r.removedNodes && r.removedNodes.length > 0) {
+            clearOrphanedOverlays(false);
+            break;
+          }
+        }
+      });
+      viewMo.observe(mainViews, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class']
+      });
+    }
   }
 
   // 1. Focus trap + Escape key for all visible modals (fixes background focus leakage & soft-lock).
@@ -27,6 +131,14 @@
       if (!modal) return;
 
       if (e.key === 'Escape') {
+        const openDrop = modal.querySelector('.m3-dropdown.open');
+        if (openDrop) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          openDrop.classList.remove('open');
+          return;
+        }
         if (typeof modal._onCancel === 'function') {
           e.preventDefault();
           e.stopPropagation();
@@ -34,10 +146,8 @@
           modal._onCancel();
           return;
         }
-        const closeBtn = modal.querySelector(
-          '#btn-close-tools-modal, #btn-dismiss-tools-modal, .modal-close-btn, [id*="close"], [id*="cancel"]'
-        );
-        if (closeBtn && closeBtn.offsetParent !== null) {
+        const closeBtn = findModalCloseButton(modal);
+        if (closeBtn) {
           e.preventDefault();
           e.stopPropagation();
           e.stopImmediatePropagation();
@@ -85,16 +195,26 @@
       if (typeof window.__jeemQuickStart === 'function') {
         window.__jeemQuickStart();
       } else {
-        const waveBtn = document.getElementById('btn-play-my-wave') || document.getElementById('nav-wave');
+        const waveBtn = document.getElementById('nav-wave') || document.getElementById('hw-start');
         if (waveBtn) waveBtn.click();
       }
     });
 
     playbarMeta.insertAdjacentElement('afterend', btn);
 
+    const EMPTY_TITLES = new Set([
+      '',
+      'no track playing',
+      'ничего не играет',
+      'трек не выбран',
+      'нічого не грає',
+    ]);
+
     const syncVisibility = () => {
       const title = (playbarTitle.textContent || '').trim().toLowerCase();
-      const isEmpty = !title || title === 'no track playing' || title === 'ничего не играет' || title === 'трек не выбран';
+      const isEmpty = (window.state && 'currentTrack' in window.state)
+        ? !window.state.currentTrack
+        : EMPTY_TITLES.has(title);
       btn.classList.toggle('hidden', !isEmpty);
       if (isEmpty) {
         const label = btn.querySelector('span');
@@ -102,13 +222,22 @@
           const hasHist = typeof window.__jeemHasHistory === 'function' && window.__jeemHasHistory();
           const en = hasHist ? 'Resume last' : 'Play My Vibe';
           const ru = hasHist ? 'Продолжить трек' : 'Включить Мою волну';
-          label.textContent = (localStorage.getItem('jeem_ui_lang') === 'ru') ? ru : en;
+          const lang = localStorage.getItem('jeem_ui_lang') || 'en';
+          if (lang === 'ru') {
+            label.textContent = ru;
+          } else if (typeof window.t === 'function') {
+            label.textContent = window.t(en);
+          } else {
+            label.textContent = en;
+          }
         }
       }
     };
 
     const mo = new MutationObserver(syncVisibility);
     mo.observe(playbarTitle, { childList: true, characterData: true, subtree: true });
+    window.addEventListener('jeem:trackchange', syncVisibility);
+    window.addEventListener('jeem:langchange', syncVisibility);
     syncVisibility();
   }
 
@@ -130,7 +259,8 @@
         if (ctrl.getAttribute('aria-label') || ctrl.getAttribute('aria-labelledby')) return;
         const parentText = (ctrl.parentElement && ctrl.parentElement.textContent || '').trim();
         if (/autoplay|автовоспроизведение/i.test(parentText)) {
-          ctrl.setAttribute('aria-label', localStorage.getItem('jeem_ui_lang') === 'ru' ? 'Переключить автовоспроизведение' : 'Toggle autoplay');
+          const fallback = localStorage.getItem('jeem_ui_lang') === 'ru' ? 'Переключить автовоспроизведение' : 'Toggle autoplay';
+          ctrl.setAttribute('aria-label', typeof window.t === 'function' ? window.t('Toggle autoplay') : fallback);
         }
       });
 
@@ -173,6 +303,7 @@
   }
 
   function boot() {
+    initOrphanedUiCleanup();
     initModalAccessibility();
     initPlayerQuickStart();
     initAccessibilityPolish();

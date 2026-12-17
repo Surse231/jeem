@@ -1,6 +1,5 @@
 /* Modular UI/UX polish, responsive fixes, settings sub-tabs, and progressive disclosure. */
-@layer polish {
-  /* 1. Typography: prevent ragged headings & orphan lines */
+/* 1. Typography: prevent ragged headings & orphan lines */
   h1, h2, h3, .section-title, .settings-section-title, .dialog-header h3 {
     text-wrap: balance;
   }
@@ -34,8 +33,8 @@
     position: relative;
   }
 
-  .playbar .control-btn::after,
-  .playbar .btn-icon-pill::after {
+  .playbar .control-btn:not(.active)::after,
+  .playbar .btn-icon-pill:not(.active)::after {
     content: "";
     position: absolute;
     inset: -5px;
@@ -43,7 +42,7 @@
   }
 
   /* 5. Prevent premature truncation of track title in player bar */
-  .playbar .track-meta {
+  body:not(.mini):not(.ui-small) .playbar .track-meta {
     min-width: 145px;
   }
 
@@ -180,11 +179,11 @@
   }
 
   .settings-subpane.subpane-hidden {
-    display: none;
+    display: none !important;
   }
 
   .setting-item.pd-collapsed {
-    display: none;
+    display: none !important;
   }
 
   .settings-group-label {
@@ -247,23 +246,23 @@
       min-height: 0;
     }
 
-    #view-settings .settings-nav {
-      width: 200px;
-      min-width: 185px;
-      padding: 6px;
+    #view-settings .settings-layout #settings-nav {
+      flex: 0 0 196px !important;
+      width: 196px;
+      min-width: 180px;
+      padding: 10px 8px !important;
     }
 
-    #view-settings .settings-nav-btn {
-      min-height: 36px;
-      padding: 6px 10px;
+    #view-settings .settings-layout #settings-nav .settings-nav-btn:not(#settings-nav-account) {
+      min-height: 38px !important;
+      padding: 7px 10px !important;
     }
 
-    .playbar .track-meta {
+    body:not(.mini):not(.ui-small) .playbar .track-meta {
       min-width: 105px;
       max-width: 165px;
     }
 
-    .playbar #btn-edit-current-track,
     .playbar #btn-playbar-share {
       display: none;
     }
@@ -473,4 +472,3 @@
     font-size: calc(12px * var(--font-scale, 1));
     flex-shrink: 0;
   }
-}
