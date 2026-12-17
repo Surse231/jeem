@@ -1,3 +1,12 @@
+# Jeem 0.6.9
+
+## Hotfix: Sidebar & player bar UI
+
+- Fixed a v0.6.8 layout regression where legacy saved sidebar widths (`260`/`288`) activated the retired expanded-sidebar state, widening the left rail into an empty panel with dark unstyled labels and hiding the **Liked songs** and **Settings** navigation items.
+- Fixed the player timeline progress bar disappearing when restoring a paused session on startup or resizing the window while paused.
+
+---
+
 # Jeem 0.6.8
 
 ## Wave Home & Recommendations v2

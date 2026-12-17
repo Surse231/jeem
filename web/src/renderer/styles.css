@@ -750,6 +750,7 @@ body.is-window-resizing .platform-switch-container {
   align-items: center;
   justify-content: center;
   background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
   border: none;
   cursor: pointer;
   width: 100%;

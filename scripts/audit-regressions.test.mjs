@@ -381,7 +381,7 @@ test('DATA-01 & REC-02: gsyncPush blocks accidental empty wipe and renderTrendin
   assert.equal(homeUpdatedFired, 1);
 });
 
-test('UI-01/UI-02/UI-03/UI-04/UI-07 & PERF-05: CSS @layer removed, titlebar z-index above modals, sidebar width & sort restored, and i18n shards have 0 duplicate keys', () => {
+test('UI-01/UI-02/UI-03/UI-04/UI-07 & PERF-05: CSS @layer removed, titlebar z-index above modals, narrow sidebar rail & paused scrubber preserved, and i18n shards have 0 duplicate keys', () => {
   assert.equal(/@layer\s+polish\b/.test(uiPolishCss), false, 'ui-polish.css must not wrap rules in @layer polish');
   assert.equal(/@layer\s+account\b/.test(accountCss), false, 'account.css must not wrap rules in @layer account');
 
@@ -389,8 +389,54 @@ test('UI-01/UI-02/UI-03/UI-04/UI-07 & PERF-05: CSS @layer removed, titlebar z-in
   assert.ok(tbMatch && Number(tbMatch[1]) >= 100025, 'Frameless .titlebar z-index must sit above modal backdrops (99999)');
 
   assert.equal(/id="update-progress-wrap"[^>]*display:\s*none\s*!important/i.test(indexHtml), false, '#update-progress-wrap must not have inline display:none !important');
-  assert.equal(/const\s+applySidebarWidth\s*=\s*\([^)]*\)\s*=>\s*\{\s*w\s*=\s*84\s*;/.test(appJs), false, 'applySidebarWidth must not hardcode w = 84');
   assert.equal(/const\s+isAlpha\s*=\s*false\s*;/.test(appJs), false, 'renderSidebarLibraryFeed must not hardcode isAlpha = false');
+
+  // Verify narrow sidebar rail lock: legacy saved widths (260/288) must never activate .sidebar-expanded while #sidebar-library-wrap is retired
+  const sidebarBlock = extractBlock(
+    appJs,
+    '    const RAIL_WIDTH = 84;',
+    '    let startX = 0, startW = 84, dragging = false;'
+  );
+  const cssVars = new Map();
+  const bodyClasses = new Set(['sidebar-expanded']);
+  const sbStore = new Map([['jeem_sidebar_width', '288']]);
+  const sbEnv = {
+    String,
+    localStorage: {
+      getItem: (k) => sbStore.get(k) ?? null,
+      setItem: (k, v) => sbStore.set(k, String(v))
+    },
+    document: {
+      documentElement: { style: { setProperty: (k, v) => cssVars.set(k, v) } },
+      body: {
+        classList: {
+          add: (c) => bodyClasses.add(c),
+          remove: (c) => bodyClasses.delete(c),
+          contains: (c) => bodyClasses.has(c)
+        }
+      },
+      getElementById: () => null
+    },
+    requestAnimationFrame: (fn) => fn(),
+    updateNavIndicator() {},
+    resizeCanvases() {}
+  };
+  vm.runInNewContext(`${sidebarBlock}\nthis.applySidebarWidth = applySidebarWidth;`, sbEnv);
+  assert.equal(cssVars.get('--sidebar-w'), '84px', 'Sidebar width must initialize to 84px narrow rail');
+  assert.equal(bodyClasses.has('sidebar-expanded'), false, 'body must never enter broken .sidebar-expanded state');
+  sbEnv.applySidebarWidth(288, true);
+  assert.equal(cssVars.get('--sidebar-w'), '84px', 'applySidebarWidth(288) must stay clamped to 84px rail');
+  assert.equal(bodyClasses.has('sidebar-expanded'), false);
+  assert.equal(sbStore.get('jeem_sidebar_width'), '84');
+
+  // Verify paused scrubber redraw after canvas resize and restored _pendingResumeTime fallback
+  const resizeBlock = extractBlock(
+    appJs,
+    '  function resizeCanvases() {',
+    '  window.addEventListener(\'resize\', resizeCanvases);'
+  );
+  assert.match(resizeBlock, /if\s*\(!animationFrameId\s*&&\s*typeof\s+startVisualizers\s*===\s*'function'\)\s*\{\s*startVisualizers\(\);\s*\}/);
+  assert.match(appJs, /if\s*\(!cur\s*&&\s*!state\.isPlaying\s*&&\s*state\._pendingResumeTime\s*>\s*0\)\s*\{\s*cur\s*=\s*state\._pendingResumeTime;\s*\}/);
 
   // Verify 0 duplicate keys across i18n-ru-1..4.js and "Pop (karaoke)" separation
   const seenKeys = new Map();

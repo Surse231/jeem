@@ -3237,6 +3237,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         tctx.scale(dpr, dpr);
       }
     }
+    if (!animationFrameId && typeof startVisualizers === 'function') {
+      startVisualizers();
+    }
   }
   window.addEventListener('resize', resizeCanvases);
   setTimeout(resizeCanvases, 100);
@@ -3861,6 +3864,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const dur = getReliableTrackDuration();
         let cur = (el.nativeAudio && Number.isFinite(el.nativeAudio.currentTime)) ? el.nativeAudio.currentTime : 0;
+        if (!cur && !state.isPlaying && state._pendingResumeTime > 0) {
+          cur = state._pendingResumeTime;
+        }
         if (isPauseFading) {
           cur = frozenCurTime;
         }
@@ -24327,8 +24333,8 @@ function bindCoverHoldZoom(wrapEl) {
   (function initUpdateUI() {
     const api = window.electronAPI;
     const $ = (id) => document.getElementById(id);
-    let currentAppVersion = '0.6.8';
-    const formatDisplayVer = (v) => (!v || v === '44.2.0' || v.startsWith('44.2')) ? '0.6.8' : v;
+    let currentAppVersion = '0.6.9';
+    const formatDisplayVer = (v) => (!v || v === '44.2.0' || v.startsWith('44.2')) ? '0.6.9' : v;
     if (api && api.getAppVersion) {
       api.getAppVersion().then((v) => {
         if (v) {
@@ -38419,35 +38425,23 @@ function bindCoverHoldZoom(wrapEl) {
 
     updateSidebarSplitCovers();
 
-    const EXPAND_THRESHOLD = 180;
-    const applySidebarWidth = (w, save = false) => {
-      const numericW = Number.isFinite(Number(w)) ? Number(w) : 84;
-      if (numericW >= EXPAND_THRESHOLD) {
-        const clamped = Math.max(256, Math.min(390, Math.round(numericW)));
-        document.documentElement.style.setProperty('--sidebar-w', `${clamped}px`);
-        document.body.classList.add('sidebar-expanded');
-        renderSidebarLibraryFeed();
-        if (save) localStorage.setItem('jeem_sidebar_width', String(clamped));
-      } else {
-        document.documentElement.style.setProperty('--sidebar-w', '84px');
-        document.body.classList.remove('sidebar-expanded');
-        const sheet = document.getElementById('sb-inline-presets-sheet');
-        if (sheet) sheet.classList.remove('open');
-        if (save) localStorage.setItem('jeem_sidebar_width', '84');
-        requestAnimationFrame(() => {
-          updateNavIndicator(false);
-          if (typeof resizeCanvases === 'function') resizeCanvases();
-        });
-      }
-      if (typeof resizeCanvases === 'function') requestAnimationFrame(resizeCanvases);
+    // The expanded library panel is retired in CSS (#sidebar-library-wrap is hidden);
+    // keep the sidebar locked to the 84px narrow icon rail so legacy saved widths (260/288)
+    // never activate .sidebar-expanded, hide Favorites/Settings, or expose unstyled labels.
+    const RAIL_WIDTH = 84;
+    const applySidebarWidth = (_w, save = false) => {
+      document.documentElement.style.setProperty('--sidebar-w', `${RAIL_WIDTH}px`);
+      document.body.classList.remove('sidebar-expanded');
+      const sheet = document.getElementById('sb-inline-presets-sheet');
+      if (sheet) sheet.classList.remove('open');
+      if (save) localStorage.setItem('jeem_sidebar_width', String(RAIL_WIDTH));
+      requestAnimationFrame(() => {
+        updateNavIndicator(false);
+        if (typeof resizeCanvases === 'function') resizeCanvases();
+      });
     };
 
-    if (localStorage.getItem('jeem_sidebar_default_wide_v2') !== '1') {
-      localStorage.setItem('jeem_sidebar_default_wide_v2', '1');
-      localStorage.setItem('jeem_sidebar_width', '288');
-    }
-    const savedW = parseInt(localStorage.getItem('jeem_sidebar_width') || '288', 10);
-    applySidebarWidth(savedW, false);
+    applySidebarWidth(RAIL_WIDTH, false);
 
     let startX = 0, startW = 84, dragging = false;
     edge.addEventListener('pointerdown', (e) => {
