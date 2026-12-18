@@ -3,6 +3,11 @@
 window.JEEM_RU_DICT = Object.assign(window.JEEM_RU_DICT || {}, {
   "Track info updated": "Данные трека обновлены",
   "Could not load audio stream": "Не удалось загрузить аудиопоток",
+  "This source uses DRM protection and cannot be streamed directly": "Этот источник защищён DRM и не воспроизводится напрямую — выберите трек через поиск",
+  "No exact match for this track on YouTube Music. Find it through the search so that the right one plays": "Точное совпадение в YouTube Music не найдено — найдите трек через поиск, чтобы включилась нужная запись",
+  "could not find the track on YouTube": "Не удалось найти трек на YouTube",
+  "could not find the track": "Не удалось найти трек",
+  "Stream request timed out": "Превышено время ожидания аудиопотока",
   "Offline: this track is not available in local cache": "Офлайн: этого трека нет в локальном кэше",
   "Play a track first to add lyrics": "Сначала включите трек, чтобы добавить текст",
   "Failed to save lyrics:": "Не удалось сохранить текст:",

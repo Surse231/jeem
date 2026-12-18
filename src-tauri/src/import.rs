@@ -291,7 +291,12 @@ async fn deezer_import(ctx: &Arc<Ctx>, path: &str) -> Reply {
             if !aid.is_empty() {
                 ("album", aid)
             } else {
-                ("", String::new())
+                let tid = extract_id("/track/");
+                if !tid.is_empty() {
+                    ("track", tid)
+                } else {
+                    ("", String::new())
+                }
             }
         }
     };
@@ -304,12 +309,19 @@ async fn deezer_import(ctx: &Arc<Ctx>, path: &str) -> Reply {
     if pl.get("error").is_some() || pl.get("id").is_none() {
         return err(502, "import_failed", "Deezer playlist was not found");
     }
-    let mut items: Vec<Value> = pl
-        .pointer("/tracks/data")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut next = s(pl.pointer("/tracks/next")).to_string();
+    let mut items: Vec<Value> = if kind == "track" {
+        vec![pl.clone()]
+    } else {
+        pl.pointer("/tracks/data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut next = if kind == "track" {
+        String::new()
+    } else {
+        s(pl.pointer("/tracks/next")).to_string()
+    };
     let mut pages = 0;
     while !next.is_empty() && pages < 100 {
         if !next.starts_with("https://api.deezer.com/") {
@@ -349,14 +361,20 @@ async fn deezer_import(ctx: &Arc<Ctx>, path: &str) -> Reply {
                 .map(|k| s(t.pointer(&format!("/album/{k}"))))
                 .find(|v| !v.is_empty())
                 .unwrap_or(cover);
+            let raw_id = t
+                .get("id")
+                .map(|v| v.to_string().trim_matches('"').to_string())
+                .unwrap_or_default();
             json!({
-                "id": t.get("id").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default(),
+                "id": format!("dz-{raw_id}"),
                 "title": s(t.get("title")),
                 "artist": s(t.pointer("/artist/name")),
+                "album": s(t.pointer("/album/title")),
                 "duration": t.get("duration").and_then(Value::as_u64).unwrap_or(0),
                 "thumbnail": thumb,
-                "url": s(t.get("link")),
-                "platform": "deezer",
+                "cover": thumb,
+                "url": "",
+                "platform": "ytmusic",
                 "isExplicit": t.get("explicit_lyrics").and_then(Value::as_bool).unwrap_or(false)
             })
         })

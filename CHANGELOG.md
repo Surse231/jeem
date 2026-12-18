@@ -1,3 +1,14 @@
+# Jeem 0.7.2
+
+## Playlist streaming & DRM error fix, accurate queue matching & localized OTA notes
+
+- Fixed `ERROR: [DRM] The requested site is known to use DRM protection` when playing or downloading tracks from **Search → Playlists** and Deezer imports: catalog URLs (`deezer.com`, `spotify.com`, `music.apple.com`, `music.yandex.*`, etc.) are never passed directly to `yt-dlp` and instead resolve seamlessly via YouTube Music / YouTube metadata matching.
+- Added automatic startup self-healing for previously saved Favorites, Playlists, and History items that contained legacy catalog URLs, plus proper filtering of 11-character `dz-` / `ym-` / `am-` catalog IDs.
+- Improved playlist track matching and search resilience: removed unverified top-1 search overwrites during next-track preloading, added exact matching for `Artist - Title` YouTube uploads on label channels, added YouTube Music public playlists fallback when Deezer playlist search is unreachable, and preserved track album tags inside public playlist views.
+- Localized in-app OTA update release notes and stream error messages to match each user's selected UI language.
+
+---
+
 # Jeem 0.7.1
 
 ## Community profile banners & automatic profile media sync

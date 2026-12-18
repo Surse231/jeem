@@ -562,6 +562,82 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   window.repairTikTokTrack = repairTikTokTrack;
 
+  const CATALOG_ID_PREFIX_RE = /^(?:cand_|dz[-_:]|it[-_:]|sp[-_]|ym[-_]|am[-_]|vk[-_]|alb_|local_|track_|tt_)/i;
+
+  function isRealYoutubeVideoId(rawId) {
+    const s = String(rawId || '').trim();
+    return /^[A-Za-z0-9_-]{11}$/.test(s) && !CATALOG_ID_PREFIX_RE.test(s);
+  }
+  window.isRealYoutubeVideoId = isRealYoutubeVideoId;
+
+  function isDirectStreamTrackUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return false;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return false;
+    if (/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/api\/(?:local-track|library-file)\b/i.test(trimmed)) return true;
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      const h = u.hostname.toLowerCase().replace(/\.$/, '');
+      if (h === 'youtu.be') return u.pathname.replace(/\//g, '').length > 0;
+      if (h === 'youtube.com' || h.endsWith('.youtube.com')) {
+        if (u.searchParams.get('v')) return true;
+        return /^\/(?:shorts|live|v|embed)\/[^/?#]+/i.test(u.pathname);
+      }
+      if (h === 'soundcloud.com' || h.endsWith('.soundcloud.com') || h === 'soundcloud.app.goo.gl') {
+        const clean = u.pathname.replace(/^\/+|\/+$/g, '');
+        if (!clean) return false;
+        const parts = clean.split('/');
+        if (/^(?:discover|search|stream|you|settings)$/i.test(parts[0])) return false;
+        if ((h === 'soundcloud.com' || h === 'www.soundcloud.com' || h === 'm.soundcloud.com') && /^sets$/i.test(parts[1] || '')) {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+  window.isDirectStreamTrackUrl = isDirectStreamTrackUrl;
+
+  function repairCatalogTrack(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (t.platform === 'local' || isStaticTikTokTrack(t)) return false;
+    let changed = false;
+    const rawUrl = typeof t.url === 'string' ? t.url.trim() : '';
+    if (rawUrl && !isDirectStreamTrackUrl(rawUrl)) {
+      if (/deezer\.com|deezer\.page\.link/i.test(rawUrl) && /^\d+$/.test(String(t.id || '').trim())) {
+        t.id = 'dz-' + String(t.id).trim();
+      }
+      t.url = '';
+      changed = true;
+    }
+    const plat = typeof t.platform === 'string' ? t.platform.trim().toLowerCase() : '';
+    if (plat && plat !== 'ytmusic' && plat !== 'youtube' && plat !== 'soundcloud' && plat !== 'local' && plat !== 'tiktok') {
+      if (plat === 'deezer' && /^\d+$/.test(String(t.id || '').trim())) {
+        t.id = 'dz-' + String(t.id).trim();
+      }
+      t.platform = 'ytmusic';
+      changed = true;
+    }
+    return changed;
+  }
+  window.repairCatalogTrack = repairCatalogTrack;
+
+  function humanizeStreamError(rawMsg) {
+    const msg = String(rawMsg || '').trim();
+    if (!msg) return 'Could not load audio stream';
+    if (/\[drm\]|drm protect/i.test(msg)) {
+      return 'This source uses DRM protection and cannot be streamed directly';
+    }
+    if (/^ERROR:\s*\[[\w:-]+\]\s*/i.test(msg)) {
+      return 'Could not load audio stream';
+    }
+    return msg;
+  }
+  window.humanizeStreamError = humanizeStreamError;
+
   function closeSbInlinePresets() {
     const sheet = document.getElementById('sb-inline-presets-sheet');
     if (sheet) sheet.classList.remove('open');
@@ -1204,6 +1280,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (Array.isArray(state.favorites)) {
       for (const f of state.favorites) {
         if (repairTikTokTrack(f)) favChanged = true;
+        if (repairCatalogTrack(f)) favChanged = true;
       }
     }
     const favorites = backfillAddedAt(state.favorites, true);
@@ -1216,6 +1293,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (!pl || !Array.isArray(pl.tracks)) continue;
       for (const pt of pl.tracks) {
         if (repairTikTokTrack(pt)) playlistsChanged = true;
+        if (repairCatalogTrack(pt)) playlistsChanged = true;
       }
       const tracks = backfillAddedAt(pl.tracks, false);
       if (tracks !== pl.tracks) {
@@ -1224,6 +1302,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }
     if (playlistsChanged) localStorage.setItem('devsize_playlists', JSON.stringify(state.playlists));
+    if (Array.isArray(state.history)) {
+      let histChanged = false;
+      for (const ht of state.history) {
+        if (repairTikTokTrack(ht)) histChanged = true;
+        if (repairCatalogTrack(ht)) histChanged = true;
+      }
+      if (histChanged) localStorage.setItem('devsize_history', JSON.stringify(state.history));
+    }
   }
 
   migrateAddedAt();
@@ -5099,9 +5185,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!track) return '';
     applyTrackRenames(track);
     const isHttpUrl = (u) => Boolean(jeemFallbackSafeImageUrl(u, { externalOnly: true }));
-    const realYtId = /^[a-zA-Z0-9_-]{11}$/.test(String(track.id || '')) && track.platform !== 'soundcloud' && track.platform !== 'local';
+    const realYtId = isRealYoutubeVideoId(track.id) && track.platform !== 'soundcloud' && track.platform !== 'local';
     const fallbackYt = realYtId ? ('https://www.youtube.com/watch?v=' + track.id) : '';
-    const trackUrl = (isHttpUrl(resolvedUrl) && resolvedUrl) || (isHttpUrl(track.url) ? track.url : fallbackYt);
+    const safeTrackUrl = isDirectStreamTrackUrl(track.url) ? track.url : '';
+    const trackUrl = (isHttpUrl(resolvedUrl) && resolvedUrl) || (isHttpUrl(safeTrackUrl) ? safeTrackUrl : fallbackYt);
     const full = isHttpUrl(trackUrl)
       ? trackUrl
       : 'https://music.youtube.com/search?q=' + encodeURIComponent(((track.artist ? track.artist + ' ' : '') + (track.title || '')).trim());
@@ -5333,26 +5420,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     pendingStreams.add(nextTrack);
     try {
-      let resolvedId = nextTrack.resolvedYtId || nextTrack.id;
-      const rawId = String(resolvedId || '').trim();
-      const isRealYtId = /^[a-zA-Z0-9_-]{11}$/.test(rawId) && !/^(cand_|dz_|it_|sp_|ym_|alb_|local_|track_|tt_)/i.test(rawId);
-      if (!isRealYtId && nextTrack.platform !== 'soundcloud' && !isStaticTikTokTrack(nextTrack) && (nextTrack.title || nextTrack.artist)) {
-        const q = ((nextTrack.artist ? nextTrack.artist + ' - ' : '') + (nextTrack.title || '')).trim();
-        if (q) {
-          const sRes = await fetch(`http://127.0.0.1:${state.serverPort}/api/search?q=${encodeURIComponent(q)}&platform=ytmusic&limit=1`);
-          const sData = await sRes.json();
-          const hit = sData && Array.isArray(sData.tracks) && sData.tracks[0];
-          if (hit && hit.id && /^[a-zA-Z0-9_-]{11}$/.test(hit.id) && !isStaticTikTokTrack(nextTrack)) {
-            nextTrack.id = hit.id;
-            nextTrack.url = hit.url || `https://www.youtube.com/watch?v=${hit.id}`;
-            if (!nextTrack.thumbnail && hit.thumbnail) nextTrack.thumbnail = hit.thumbnail;
-          }
-        }
-      }
-      resolvedId = nextTrack.resolvedYtId || nextTrack.id;
+      repairCatalogTrack(nextTrack);
+      const resolvedId = nextTrack.resolvedYtId || nextTrack.id;
+      const safeNextUrl = isDirectStreamTrackUrl(nextTrack.url) ? nextTrack.url : '';
       const qQuality = encodeURIComponent(curQuality);
       const qFallback = encodeURIComponent(nextTrack.searchQuery || ((nextTrack.artist ? nextTrack.artist + ' - ' : '') + (nextTrack.title || '')));
-      const fetchUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?id=${encodeURIComponent(resolvedId || '')}&url=${encodeURIComponent(nextTrack.url || '')}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(nextTrack.duration || 0)}&q=${qFallback}&quality=${qQuality}${nextTrack.isPodcast ? '&podcast=1' : ''}`;
+      const fetchUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?id=${encodeURIComponent(resolvedId || '')}&url=${encodeURIComponent(safeNextUrl)}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(nextTrack.duration || 0)}&q=${qFallback}&quality=${qQuality}${nextTrack.isPodcast ? '&podcast=1' : ''}`;
       const res = await fetch(fetchUrl);
       const data = await res.json();
       if (data && data.success && data.streamUrl) {
@@ -5556,6 +5629,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         track._hadNoDurationOnImport = true;
       }
       repairTikTokTrack(track);
+      repairCatalogTrack(track);
     }
     if (track && (!track._preloadedAt || (Date.now() - track._preloadedAt >= STREAM_FRESH_MS))) {
       delete track._preloadedStreamUrl;
@@ -5788,6 +5862,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       if (cachedOfflineKey || (track.isCached && track.id) || isStaticTikTokTrack(track)) {
         repairTikTokTrack(track);
+        repairCatalogTrack(track);
         const clean = cachedOfflineKey || track.cleanId || cleanTrackId(track.id);
         const localStreamUrl = `http://127.0.0.1:${state.serverPort}/api/local-track?id=${encodeURIComponent(clean)}`;
         if (currentToken !== state.loadToken) return;
@@ -5854,12 +5929,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
       }
 
-      let resolvedUrl = track.url;
+      repairCatalogTrack(track);
+      let resolvedUrl = isDirectStreamTrackUrl(track.url) ? track.url : '';
       let resolvedId = track.resolvedYtId || track.id;
 
       const qQuality = encodeURIComponent(localStorage.getItem('jeem_audio_quality') || 'medium');
       const qSearch = encodeURIComponent(track.searchQuery || ((track.artist ? track.artist + ' - ' : '') + track.title));
-      const streamInfoUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(resolvedUrl || '')}&id=${encodeURIComponent(resolvedId || '')}&platform=${(state.platform === 'soundcloud' && (!track.url || !track.url.includes('youtube.com'))) ? 'soundcloud' : (track.platform || state.platform || 'ytmusic')}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${qQuality}&q=${qSearch}${track.isPodcast ? '&podcast=1' : ''}`;
+      const streamInfoUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(resolvedUrl || '')}&id=${encodeURIComponent(resolvedId || '')}&platform=${(state.platform === 'soundcloud' && (!resolvedUrl || !resolvedUrl.includes('youtube.com'))) ? 'soundcloud' : (track.platform || state.platform || 'ytmusic')}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${qQuality}&q=${qSearch}${track.isPodcast ? '&podcast=1' : ''}`;
       let res;
       try {
         res = await fetch(streamInfoUrl, { signal });
@@ -5964,7 +6040,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         state.isPlaying = false;
         updatePlayPauseButton(false, false);
         if (el.trackLoadingOverlay) el.trackLoadingOverlay.classList.add('hidden');
-        showToast(didTimeoutAbort ? 'Stream request timed out' : (err.message || 'Could not load audio stream'), 'error');
+        showToast(didTimeoutAbort ? 'Stream request timed out' : humanizeStreamError(err.message), 'error');
       }
     } finally {
       clearTimeout(fetchAbortTimeout);
@@ -10581,9 +10657,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       state.isLoadingTrack = true;
 
       try {
+        repairCatalogTrack(cur);
+        const safeRetryUrl = isDirectStreamTrackUrl(cur.url) ? cur.url : '';
         const qQuality = encodeURIComponent(localStorage.getItem('jeem_audio_quality') || 'medium');
         const qSearch = encodeURIComponent(cur.searchQuery || ((cur.artist ? cur.artist + ' - ' : '') + (cur.title || '')));
-        const retryUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(cur.url || '')}&id=${encodeURIComponent(cur.id || '')}&platform=${encodeURIComponent(cur.platform || state.platform)}&title=${encodeURIComponent(cur.title || '')}&artist=${encodeURIComponent(cur.artist || '')}&duration=${encodeURIComponent(cur.duration || 0)}&quality=${qQuality}&q=${qSearch}&forceYtDlp=1${cur.isPodcast ? '&podcast=1' : ''}`;
+        const retryUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(safeRetryUrl)}&id=${encodeURIComponent(cur.id || '')}&platform=${encodeURIComponent(cur.platform || state.platform)}&title=${encodeURIComponent(cur.title || '')}&artist=${encodeURIComponent(cur.artist || '')}&duration=${encodeURIComponent(cur.duration || 0)}&quality=${qQuality}&q=${qSearch}&forceYtDlp=1${cur.isPodcast ? '&podcast=1' : ''}`;
         const r = await fetch(retryUrl, { signal: AbortSignal.timeout(15000) });
         d = await r.json();
         if (myToken !== state.loadToken) return;
@@ -11802,18 +11880,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     const titleEl = document.getElementById('album-detail-title');
     if (titleEl) titleEl.textContent = album.title || 'Untitled album';
 
+    const isPublicPlaylist = album.type === 'Playlist' || String(album.id || '').startsWith('dzpl_') || String(album.id || '').startsWith('ytpl_');
     const artistBtn = document.getElementById('album-detail-artist');
     if (artistBtn) {
       if (isDailyMix) {
         artistBtn.textContent = '';
         artistBtn.style.display = 'none';
+        artistBtn.onclick = null;
+      } else if (isPublicPlaylist) {
+        const authorName = album.artist || '';
+        artistBtn.style.display = authorName ? '' : 'none';
+        artistBtn.textContent = authorName;
+        artistBtn.removeAttribute('title');
+        artistBtn.onclick = null;
       } else {
         artistBtn.style.display = '';
         const artistName = album.artist || '';
         renderClickableArtists(artistBtn, artistName);
         artistBtn.title = `View ${artistName}`;
+        artistBtn.onclick = () => artistBtn.querySelector('.artist-link-part[data-artist]')?.click();
       }
-      artistBtn.onclick = () => artistBtn.querySelector('.artist-link-part[data-artist]')?.click();
     }
 
     const countEl = document.getElementById('album-detail-count');
@@ -11850,23 +11936,42 @@ document.addEventListener('DOMContentLoaded', async () => {
       let albumYear = album.year || '';
 
       if (!tracks) {
-        const res = await fetch(`/api/albums/tracks?id=${encodeURIComponent(album.id)}&title=${encodeURIComponent(album.title || '')}&artist=${encodeURIComponent(album.artist || '')}`);
-        const data = await res.json();
-        if (currentAlbumRunId !== runId) return;
+        const rawAlbId = String(album.id || '');
+        const plImportTarget = album.url
+          || (rawAlbId.startsWith('dzpl_') ? `https://www.deezer.com/playlist/${rawAlbId.slice(5)}` : '')
+          || (rawAlbId.startsWith('ytpl_') ? `https://www.youtube.com/playlist?list=${rawAlbId.slice(5)}` : '');
+        if (plImportTarget && isPublicPlaylist) {
+          const pRes = await fetch(`/api/playlist-import?url=${encodeURIComponent(plImportTarget)}`);
+          const pData = await pRes.json();
+          if (currentAlbumRunId !== runId) return;
+          if (!pData || !pData.success || !Array.isArray(pData.tracks) || pData.tracks.length === 0) {
+            throw new Error((pData && pData.error) || 'Could not load playlist');
+          }
+          tracks = pData.tracks;
+        } else {
+          const res = await fetch(`/api/albums/tracks?id=${encodeURIComponent(album.id)}&title=${encodeURIComponent(album.title || '')}&artist=${encodeURIComponent(album.artist || '')}`);
+          const data = await res.json();
+          if (currentAlbumRunId !== runId) return;
 
-        if (!data || !data.success || !Array.isArray(data.tracks) || data.tracks.length === 0) {
-          throw new Error(data && data.error ? data.error : 'Failed to load album tracks');
+          if (!data || !data.success || !Array.isArray(data.tracks) || data.tracks.length === 0) {
+            throw new Error(data && data.error ? data.error : 'Failed to load album tracks');
+          }
+
+          tracks = data.tracks;
+          if (data.album && data.album.artist) albumArtist = data.album.artist;
+          if (data.album && data.album.year) albumYear = data.album.year;
         }
-
-        tracks = data.tracks;
-        if (data.album && data.album.artist) albumArtist = data.album.artist;
-        if (data.album && data.album.year) albumYear = data.album.year;
       }
 
       if (artistBtn) {
         if (album.type === 'Daily Mix') {
           artistBtn.textContent = '';
           artistBtn.style.display = 'none';
+        } else if (isPublicPlaylist) {
+          artistBtn.style.display = albumArtist ? '' : 'none';
+          artistBtn.textContent = albumArtist;
+          artistBtn.removeAttribute('title');
+          artistBtn.onclick = null;
         } else if (albumArtist) {
           artistBtn.style.display = '';
           renderClickableArtists(artistBtn, albumArtist);
@@ -11884,28 +11989,42 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (listEl) {
         listEl.innerHTML = '';
         const currentCanonicalId = state.currentTrack ? getTrackCanonicalId(state.currentTrack) : '';
+        const isCollectionMix = isPublicPlaylist || isDailyMix;
         const albumTrackItems = tracks.map((t, idx) => {
+          const fallbackTrackArtist = isCollectionMix ? 'Unknown artist' : (albumArtist || album.artist || 'Unknown artist');
+          const trackArtist = t.artist || fallbackTrackArtist;
           const cleanTitleNoFeat = String(t.title || '').replace(/\s*[\(\[]\s*(?:feat\.?|ft\.?|prod\.?|featuring)[^)\]]*[\)\]]/gi, '').trim();
-          const cleanArtistMain = String(t.artist || albumArtist || album.artist || '').split(/[,;&\/]|feat\.?|ft\.?/i)[0].trim();
+          const cleanArtistMain = String(trackArtist || '').split(/[,;&\/]|feat\.?|ft\.?/i)[0].trim();
+          const isLocalOrStatic = t.platform === 'local' || isStaticTikTokTrack(t);
+          const safeUrl = isLocalOrStatic ? (t.url || '') : (isDirectStreamTrackUrl(t.url) ? t.url : '');
+          const rawPlat = typeof t.platform === 'string' ? t.platform.trim().toLowerCase() : '';
+          const safePlat = (rawPlat === 'local' || rawPlat === 'soundcloud' || rawPlat === 'youtube' || rawPlat === 'ytmusic' || rawPlat === 'tiktok')
+            ? rawPlat
+            : 'ytmusic';
+          const rawTrackId = String(t.id || '').trim();
+          const keepId = Boolean(safeUrl || isLocalOrStatic || (rawTrackId && CATALOG_ID_PREFIX_RE.test(rawTrackId)));
           return {
-            id: (t.url || t.platform === 'local') ? t.id : ('alb_' + album.id + '_' + idx),
+            id: keepId ? rawTrackId : ('alb_' + album.id + '_' + idx),
             title: t.title,
-            artist: t.artist || albumArtist || album.artist || 'Unknown artist',
-            albumArtist: albumArtist || album.artist || '',
-            album: album.title || '',
+            artist: trackArtist,
+            albumArtist: isCollectionMix ? (t.albumArtist || trackArtist) : (albumArtist || album.artist || ''),
+            album: isCollectionMix ? (t.album || '') : (album.title || ''),
             duration: t.duration || Math.round((t.durationMs || 0) / 1000),
             durationMs: t.durationMs || (t.duration ? t.duration * 1000 : 0),
             cover: t.cover || t.thumbnail || album.cover || '',
             thumbnail: t.thumbnail || t.cover || album.cover || '',
-            url: t.url || '',
+            url: safeUrl,
             searchQuery: `${cleanArtistMain} ${cleanTitleNoFeat}`.trim(),
-            platform: t.platform || 'ytmusic',
+            platform: safePlat,
             no: t.no || (idx + 1),
             disc: t.disc || 1,
             isExplicit: t.isExplicit
           };
         });
         album._tracks = albumTrackItems;
+        if (typeof prepareStreams === 'function') {
+          prepareStreams(albumTrackItems.slice(0, 4));
+        }
         if (typeof albumLikeSync === 'function' && albumLikeSync) albumLikeSync();
         albumTrackItems.forEach((trackItem, idx) => {
           const row = createTrackRow(trackItem, idx, currentCanonicalId, 'album', albumTrackItems, listEl);
@@ -12304,6 +12423,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (pData && pData.success && Array.isArray(pData.tracks) && pData.tracks.length > 0) {
               openAlbum({
                 id: pl.id,
+                url: pl.url || '',
                 title: pl.title,
                 artist: pl.author || 'Public Playlist',
                 cover: pl.cover || pData.cover || '',
@@ -12604,7 +12724,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const thumb = document.createElement('div');
         thumb.className = 'sh-thumb' + (entry.kind === 'artist' ? ' round' : '');
-        const resolvedThumb = entry.thumb || (entry.track ? getTrackThumbUrl(entry.track) : '') || (entry.track && entry.track.id && !/^(cand_|dz_|it_|sp_|ym_)/i.test(entry.track.id) ? `https://i.ytimg.com/vi/${entry.track.id}/hqdefault.jpg` : '');
+        const resolvedThumb = entry.thumb || (entry.track ? getTrackThumbUrl(entry.track) : '') || (entry.track && entry.track.id && isRealYoutubeVideoId(entry.track.id) ? `https://i.ytimg.com/vi/${entry.track.id}/hqdefault.jpg` : '');
         const fallbackSvg = entry.kind === 'artist'
           ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>'
           : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.5" y2="16.5"></line></svg>';
@@ -12775,7 +12895,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       const qQuality = encodeURIComponent(quality);
       const qPlat = encodeURIComponent(track.platform || (state && state.platform) || 'ytmusic');
       const qSearch = encodeURIComponent(track.searchQuery || ((track.artist ? track.artist + ' - ' : '') + (track.title || '')));
-      const u = `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(track.url || '')}&id=${encodeURIComponent(track.id || '')}&platform=${qPlat}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${qQuality}&q=${qSearch}${track.isPodcast ? '&podcast=1' : ''}`;
+      const safePrefetchUrl = (typeof isDirectStreamTrackUrl === 'function')
+        ? (isDirectStreamTrackUrl(track.url) ? track.url : '')
+        : (track.url || '');
+      const u = `http://127.0.0.1:${state.serverPort}/api/stream-info?url=${encodeURIComponent(safePrefetchUrl)}&id=${encodeURIComponent(track.id || '')}&platform=${qPlat}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${qQuality}&q=${qSearch}${track.isPodcast ? '&podcast=1' : ''}`;
       const fetchOpts = (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function')
         ? { signal: AbortSignal.timeout(20000) }
         : undefined;
@@ -12806,7 +12929,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       const key = String(track.id || track.url || ((track.artist || '') + '_' + (track.title || '')));
       if (!key || (preparedStreamKeys.get(key) || 0) > now - 2 * 3600 * 1000) continue;
       preparedStreamKeys.set(key, now);
-      list.push({ id: track.resolvedYtId || track.id || '', url: track.url || '', title: track.title || '', artist: track.artist || '' });
+      const safePrepUrl = isDirectStreamTrackUrl(track.url) ? track.url : '';
+      list.push({ id: track.resolvedYtId || track.id || '', url: safePrepUrl, title: track.title || '', artist: track.artist || '' });
       if (list.length >= 8) break;
     }
     if (!list.length) return;
@@ -15281,6 +15405,7 @@ function renderClickableArtists(container, rawArtist, hintTrack = null) {
     queueMicrotask(() => window.dispatchEvent(new Event('jeem:favoriteschange')));
     if (!track) return;
     repairTikTokTrack(track);
+    repairCatalogTrack(track);
     const exists = state.favorites.some(f => isSameTrack(f, track));
     
     let keepRows = false;
@@ -32124,7 +32249,8 @@ function bindCoverHoldZoom(wrapEl) {
             try {
               const customDir = state.downloadDir || localStorage.getItem('jeem_download_dir') || '';
               const thumbUrl = getTrackThumbUrl(t) || t.thumbnail || t.cover || '';
-              const downloadUrl = `/api/download?url=${encodeURIComponent(t.url || '')}&id=${encodeURIComponent(t.id || '')}&title=${encodeURIComponent(t.title || '')}&artist=${encodeURIComponent(t.artist || '')}&format=${encodeURIComponent(selectedFormat)}&quality=${encodeURIComponent(selectedQuality)}&thumbnail=${encodeURIComponent(thumbUrl)}&customDir=${encodeURIComponent(customDir)}`;
+              const safeBatchUrl = isDirectStreamTrackUrl(t.url) ? t.url : '';
+              const downloadUrl = `/api/download?url=${encodeURIComponent(safeBatchUrl)}&id=${encodeURIComponent(t.id || '')}&title=${encodeURIComponent(t.title || '')}&artist=${encodeURIComponent(t.artist || '')}&duration=${encodeURIComponent(t.duration || 0)}&format=${encodeURIComponent(selectedFormat)}&quality=${encodeURIComponent(selectedQuality)}&thumbnail=${encodeURIComponent(thumbUrl)}&customDir=${encodeURIComponent(customDir)}`;
               const res = await fetch(downloadUrl, { signal: batchSignal });
               const text = await res.text();
               let data;
@@ -32214,7 +32340,8 @@ function bindCoverHoldZoom(wrapEl) {
         const thumbUrl = getTrackThumbUrl(t) || t.thumbnail || t.cover || '';
 
         if (t.platform !== 'local' && !hasCustomTrim && !applyEffects) {
-          const downloadUrl = `/api/download?url=${encodeURIComponent(t.url || '')}&id=${encodeURIComponent(t.id || '')}&title=${encodeURIComponent(t.title || '')}&artist=${encodeURIComponent(t.artist || '')}&format=${encodeURIComponent(selectedFormat)}&quality=${encodeURIComponent(selectedQuality)}&thumbnail=${encodeURIComponent(thumbUrl)}&customDir=${encodeURIComponent(customDir)}`;
+          const safeDlUrl = isDirectStreamTrackUrl(t.url) ? t.url : '';
+          const downloadUrl = `/api/download?url=${encodeURIComponent(safeDlUrl)}&id=${encodeURIComponent(t.id || '')}&title=${encodeURIComponent(t.title || '')}&artist=${encodeURIComponent(t.artist || '')}&duration=${encodeURIComponent(t.duration || 0)}&format=${encodeURIComponent(selectedFormat)}&quality=${encodeURIComponent(selectedQuality)}&thumbnail=${encodeURIComponent(thumbUrl)}&customDir=${encodeURIComponent(customDir)}`;
           const res = await fetch(downloadUrl, { signal: dlSignal });
           const text = await res.text();
           let data;
@@ -32248,7 +32375,8 @@ function bindCoverHoldZoom(wrapEl) {
               }
             } catch (_) {}
           }
-          const streamInfoUrl = `/api/stream-info?url=${encodeURIComponent(t.url || '')}&id=${encodeURIComponent(t.id || '')}&platform=${encodeURIComponent(t.platform || 'ytmusic')}&title=${encodeURIComponent(t.title || '')}&artist=${encodeURIComponent(t.artist || '')}&duration=${encodeURIComponent(t.duration || 0)}`;
+          const safeStreamUrl = isDirectStreamTrackUrl(t.url) ? t.url : '';
+          const streamInfoUrl = `/api/stream-info?url=${encodeURIComponent(safeStreamUrl)}&id=${encodeURIComponent(t.id || '')}&platform=${encodeURIComponent(t.platform || 'ytmusic')}&title=${encodeURIComponent(t.title || '')}&artist=${encodeURIComponent(t.artist || '')}&duration=${encodeURIComponent(t.duration || 0)}`;
           const streamRes = await fetch(streamInfoUrl, { signal: dlSignal });
           const streamData = await streamRes.json();
           if (!streamData || !streamData.success || (!streamData.streamUrl && !streamData.proxyUrl)) {
@@ -32335,7 +32463,7 @@ function bindCoverHoldZoom(wrapEl) {
       } catch (err) {
         if (err && err.name === 'AbortError') return;
         console.error('Download error:', err);
-        showToast(`Download failed: ${err && err.message ? err.message : err}`, 'error');
+        showToast(`Download failed: ${humanizeStreamError(err && err.message ? err.message : err)}`, 'error');
       } finally {
         if (downloadAbort === ctrl) {
           downloadAbort = null;
@@ -34941,7 +35069,7 @@ function bindCoverHoldZoom(wrapEl) {
     add(track.image);
     add(track.artworkUrl);
     const id = String(track.id || '');
-    if (/^[A-Za-z0-9_-]{11}$/.test(id) && !/^(cand_|dz_|it_|sp_|ym_)/i.test(id)) {
+    if (isRealYoutubeVideoId(id)) {
       add('https://i.ytimg.com/vi/' + id + '/hqdefault.jpg');
       add('https://i.ytimg.com/vi/' + id + '/mqdefault.jpg');
     }

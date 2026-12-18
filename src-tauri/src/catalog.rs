@@ -217,6 +217,9 @@ pub async fn playlist_search(ctx: &Ctx, q: &str) -> Reply {
             }));
         }
     }
+    if playlists.is_empty() {
+        playlists = crate::ytm::ytm_playlist_search(ctx, q, 12).await;
+    }
     (200, json!({ "success": true, "playlists": playlists }))
 }
 

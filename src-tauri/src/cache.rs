@@ -72,7 +72,7 @@ fn safe(s: &str) -> String {
 }
 
 fn is_yt_video_id(s: &str) -> bool {
-    s.len() == 11 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    crate::ytm::valid_video_id(s)
 }
 
 // Stable cache key: the YouTube video id when there is one, otherwise a deterministic SHA-256 prefix of the page URL.

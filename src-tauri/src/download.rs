@@ -125,10 +125,30 @@ async fn fetch_cover(ctx: &Ctx, url: &str, dir: &std::path::Path) -> Option<Path
 pub async fn download(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value {
     let get = |k: &str| q.get(k).cloned().unwrap_or_default();
     let mut url = get("url");
+    let id = get("id");
     let (title, artist) = (get("title"), get("artist"));
-    if url.is_empty() {
-        let found = ytm::ytm_search(ctx, &format!("{artist} {title}")).await.unwrap_or_default();
-        match found.first() {
+    let dur_hint = get("duration").parse::<f64>().unwrap_or(0.0);
+    if !ytm::is_direct_stream_url(&url) || ytm::is_catalog_id(&id) {
+        let query = format!("{artist} {title}").trim().to_string();
+        if query.is_empty() {
+            return json!({ "success": false, "error": "could not find the track" });
+        }
+        let hint = ytm::TrackHint {
+            artist: &artist,
+            title: &title,
+            duration: dur_hint,
+        };
+        let mut found = ytm::ytm_search(ctx, &query).await.unwrap_or_default();
+        let mut picked = ytm::exact_match(&found, &hint)
+            .or_else(|| ytm::best_match(&found, Some(&hint)))
+            .cloned();
+        if picked.is_none() {
+            found = ytm::ytdlp_search(ctx, "ytsearch", &query, 10, "youtube").await;
+            picked = ytm::exact_match(&found, &hint)
+                .or_else(|| ytm::best_match(&found, Some(&hint)))
+                .cloned();
+        }
+        match picked {
             Some(t) => url = t.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
             None => return json!({ "success": false, "error": "could not find the track" }),
         }
@@ -229,7 +249,7 @@ pub async fn download(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value {
             "directory": p.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default(),
             "filename": p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
         }),
-        Ok(Err(e)) => json!({ "success": false, "error": e }),
+        Ok(Err(e)) => json!({ "success": false, "error": ytm::humanize_ytdlp_error(&e) }),
         Err(e) => json!({ "success": false, "error": e.to_string() }),
     }
 }
@@ -309,7 +329,7 @@ pub async fn encode(ctx: &Arc<Ctx>, q: &HashMap<String, String>, wav: Vec<u8>) -
             "filename": p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
             "directory": p.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default()
         }),
-        Ok(Err(e)) => json!({ "success": false, "error": e }),
+        Ok(Err(e)) => json!({ "success": false, "error": ytm::humanize_ytdlp_error(&e) }),
         Err(e) => json!({ "success": false, "error": e.to_string() }),
     }
 }

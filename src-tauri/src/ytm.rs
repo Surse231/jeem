@@ -9,6 +9,7 @@ use crate::{Ctx, tools};
 pub const UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const YTM_SONGS_PARAMS: &str = "EgWKAQIIAWoMEA4QChADEAQQCRAF";
+const YTM_PLAYLISTS_PARAMS: &str = "EgWKAQIoAWoMEA4QChADEAQQCRAF";
 const STREAM_TTL: Duration = Duration::from_secs(3 * 3600);
 const SHORT_STREAM_TTL: Duration = Duration::from_secs(20 * 60);
 const SEARCH_TTL: Duration = Duration::from_secs(300);
@@ -38,8 +39,10 @@ fn runs_text(runs: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn valid_video_id(id: &str) -> bool {
-    id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+pub fn valid_video_id(id: &str) -> bool {
+    id.len() == 11
+        && !is_catalog_id(id)
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn track(id: &str, title: &str, artist: &str, album: &str, duration: u64, thumbnail: &str, explicit: bool) -> Value {
@@ -171,6 +174,89 @@ pub async fn ytm_search(ctx: &Ctx, query: &str) -> Result<Vec<Value>, String> {
     }
     let root: Value = resp.json().await.map_err(|e| e.to_string())?;
     Ok(parse_ytm_songs(&root))
+}
+
+pub async fn ytm_playlist_search(ctx: &Ctx, query: &str, limit: usize) -> Vec<Value> {
+    let body = json!({
+        "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "en", "gl": "US" } },
+        "query": query,
+        "params": YTM_PLAYLISTS_PARAMS
+    });
+    let Ok(resp) = ctx
+        .client
+        .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .header("User-Agent", UA)
+        .timeout(Duration::from_secs(10))
+        .json(&body)
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(root) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    find_all(&root, "musicResponsiveListItemRenderer", &mut rows);
+    let mut out = Vec::new();
+    for r in rows {
+        let browse_id = text(r.pointer("/navigationEndpoint/browseEndpoint/browseId"));
+        let pl_id = browse_id.strip_prefix("VL").unwrap_or(browse_id).trim();
+        if pl_id.is_empty()
+            || !pl_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            continue;
+        }
+        let cols = r.get("flexColumns").and_then(Value::as_array);
+        let col_runs = |i: usize| {
+            runs_text(cols.and_then(|c| c.get(i)).and_then(|c| {
+                c.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs")
+            }))
+        };
+        let title = col_runs(0).concat().trim().to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let meta_col = col_runs(1).concat();
+        let author = meta_col
+            .split(" • ")
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let mut cover = r
+            .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+            .and_then(Value::as_array)
+            .and_then(|t| t.last())
+            .map(|t| text(t.get("url")).to_string())
+            .unwrap_or_default();
+        if let Some(i) = cover.rfind("=w")
+            && cover[i + 2..].starts_with(|c: char| c.is_ascii_digit())
+        {
+            cover.truncate(i);
+            cover.push_str("=w544-h544");
+        }
+        out.push(json!({
+            "id": format!("ytpl_{pl_id}"),
+            "title": title,
+            "author": if author.is_empty() { "YouTube Music".to_string() } else { author },
+            "trackCount": 0,
+            "cover": cover,
+            "url": format!("https://www.youtube.com/playlist?list={pl_id}"),
+            "source": "ytmusic"
+        }));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
 }
 
 // yt-dlp based search for YouTube ("ytsearch") and SoundCloud ("scsearch").
@@ -664,8 +750,100 @@ fn is_broadcast_upload(title: &str, artist: &str) -> bool {
 
 const CHART_TTL: Duration = Duration::from_secs(3600);
 
-fn is_catalog_id(id: &str) -> bool {
-    id.starts_with("dz-") || id.starts_with("am-") || id.starts_with("ym-")
+pub fn is_catalog_id(id: &str) -> bool {
+    let low = id.trim().to_ascii_lowercase();
+    [
+        "dz-", "dz_", "dz:",
+        "am-", "am_",
+        "ym-", "ym_",
+        "it-", "it_", "it:",
+        "sp-", "sp_",
+        "vk-", "vk_",
+        "alb_", "cand_", "local_", "track_", "tt_",
+    ]
+    .iter()
+    .any(|p| low.starts_with(p))
+}
+
+/// True only for direct single-track pages that `yt-dlp` can resolve without DRM (YouTube & SoundCloud).
+/// Catalog URLs (Deezer, Spotify, Apple Music, Yandex Music, Tidal, etc.) return `false` so they resolve via metadata search.
+pub fn is_direct_stream_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return false;
+    }
+    let host = parsed
+        .host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let path = parsed.path();
+    if host == "youtu.be" {
+        return path
+            .trim_matches('/')
+            .split('/')
+            .next()
+            .is_some_and(|seg| !seg.is_empty());
+    }
+    if host == "youtube.com" || host.ends_with(".youtube.com") {
+        if parsed
+            .query_pairs()
+            .any(|(k, v)| k == "v" && !v.trim().is_empty())
+        {
+            return true;
+        }
+        let low_path = path.to_ascii_lowercase();
+        for prefix in ["/shorts/", "/live/", "/v/", "/embed/"] {
+            if let Some(rest) = low_path.strip_prefix(prefix)
+                && !rest.trim_matches('/').is_empty()
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    if host == "soundcloud.com"
+        || host.ends_with(".soundcloud.com")
+        || host == "soundcloud.app.goo.gl"
+    {
+        let clean = path.trim_matches('/');
+        if clean.is_empty() {
+            return false;
+        }
+        let first = clean.split('/').next().unwrap_or("").to_ascii_lowercase();
+        if matches!(
+            first.as_str(),
+            "discover" | "search" | "stream" | "you" | "settings"
+        ) {
+            return false;
+        }
+        if matches!(
+            host.as_str(),
+            "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com"
+        ) && clean
+            .split('/')
+            .nth(1)
+            .is_some_and(|s| s.eq_ignore_ascii_case("sets"))
+        {
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+pub fn humanize_ytdlp_error(raw: &str) -> String {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("[drm]") || low.contains("drm protection") || low.contains("drm protected") {
+        return "This source uses DRM protection and cannot be streamed directly".into();
+    }
+    raw.to_string()
 }
 
 /// The official YouTube Music chart of a country (ISO code, e.g. "RU"); unsupported countries get the global chart.
@@ -1240,9 +1418,38 @@ fn title_words(s: &str) -> Vec<String> {
     s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
 }
 
+/// Regular YouTube uploads are commonly titled "Artist - Song (Official Audio)", sometimes on a label channel.
+/// When the text before the dash matches a wanted artist, returns `(true, "Song (Official Audio)")`.
+fn split_leading_artist<'a>(raw_title: &'a str, want_artists: &[String]) -> (bool, &'a str) {
+    if !want_artists.is_empty() {
+        for sep in [" - ", " – ", " — "] {
+            if let Some((left, right)) = raw_title.split_once(sep) {
+                let left_norm: String = left
+                    .to_lowercase()
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect();
+                if !left_norm.is_empty()
+                    && !right.trim().is_empty()
+                    && want_artists
+                        .iter()
+                        .any(|a| left_norm.contains(a.as_str()) || a.contains(left_norm.as_str()))
+                {
+                    return (true, right.trim());
+                }
+            }
+        }
+    }
+    (false, raw_title)
+}
+
 /// How well a search result fits the wanted track: the title first, then the artist, the length and the kind of version (live, remix...).
 fn match_score(cand: &Value, hint: &TrackHint, index: usize) -> f64 {
-    let (want_title, cand_title) = (base_title(hint.title), base_title(text(cand.get("title"))));
+    let norm = |s: &str| -> String { s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect() };
+    let want_artists: Vec<String> = hint.artist.split([',', '&', ';', '/']).map(&norm).filter(|a| !a.is_empty()).collect();
+    let raw_cand_title = text(cand.get("title"));
+    let (title_has_artist, stripped_cand_title) = split_leading_artist(raw_cand_title, &want_artists);
+    let (want_title, cand_title) = (base_title(hint.title), base_title(stripped_cand_title));
     let mut score = 0.0;
     if !want_title.is_empty() && want_title == cand_title {
         score += 6.0;
@@ -1254,10 +1461,11 @@ fn match_score(cand: &Value, hint: &TrackHint, index: usize) -> f64 {
     } else {
         score -= 3.0;
     }
-    let norm = |s: &str| -> String { s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect() };
-    let want_artists: Vec<String> = hint.artist.split([',', '&', ';', '/']).map(&norm).filter(|a| !a.is_empty()).collect();
     let cand_artist = norm(text(cand.get("artist")));
-    if want_artists.is_empty() || want_artists.iter().any(|a| cand_artist.contains(a.as_str()) || a.contains(cand_artist.as_str())) {
+    if want_artists.is_empty()
+        || title_has_artist
+        || want_artists.iter().any(|a| cand_artist.contains(a.as_str()) || a.contains(cand_artist.as_str()))
+    {
         score += 3.0;
     } else {
         score -= 2.0;
@@ -1267,7 +1475,7 @@ fn match_score(cand: &Value, hint: &TrackHint, index: usize) -> f64 {
         let d = (hint.duration - dur).abs();
         score += if d <= 3.0 { 3.0 } else if d <= 8.0 { 2.0 } else if d <= 20.0 { 0.5 } else if d > 40.0 { -3.0 } else { -1.0 };
     }
-    let (want_w, cand_w) = (title_words(hint.title), title_words(text(cand.get("title"))));
+    let (want_w, cand_w) = (title_words(hint.title), title_words(raw_cand_title));
     for (tag, weight) in VERSION_TAGS {
         if want_w.iter().any(|w| w == tag) != cand_w.iter().any(|w| w == tag) {
             score -= weight;
@@ -1302,17 +1510,23 @@ pub fn exact_match<'a>(found: &'a [Value], hint: &TrackHint) -> Option<&'a Value
     let want_w = title_words(hint.title);
     let mut best: Option<(f64, &Value)> = None;
     for (i, c) in found.iter().take(10).enumerate() {
+        let raw_cand_title = text(c.get("title"));
+        let (title_has_artist, stripped_cand_title) = split_leading_artist(raw_cand_title, &want_artists);
         let cand_artist = norm(text(c.get("artist")));
-        if !want_artists.is_empty() && !want_artists.iter().any(|a| cand_artist.contains(a.as_str()) || a.contains(cand_artist.as_str())) {
+        if !want_artists.is_empty()
+            && !title_has_artist
+            && !want_artists.iter().any(|a| cand_artist.contains(a.as_str()) || a.contains(cand_artist.as_str()))
+        {
             continue;
         }
-        let cand_w = title_words(text(c.get("title")));
-        if VERSION_TAGS.iter().any(|(t, _)| want_w.iter().any(|w| w == t) != cand_w.iter().any(|w| w == t)) {
+        let cand_all_w = title_words(raw_cand_title);
+        if VERSION_TAGS.iter().any(|(t, _)| want_w.iter().any(|w| w == t) != cand_all_w.iter().any(|w| w == t)) {
             continue;
         }
         let dur = c.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
         let diff = if hint.duration > 0.0 && dur > 0.0 { Some((hint.duration - dur).abs()) } else { None };
-        let same_title = base_title(text(c.get("title"))) == want_title;
+        let same_title = base_title(stripped_cand_title) == want_title;
+        let cand_w = title_words(stripped_cand_title);
         let ok = if same_title {
             diff.is_none_or(|d| d <= 10.0)
         } else {
@@ -1373,7 +1587,7 @@ pub async fn confirm_tracks(ctx: &Ctx, tracks: Vec<Value>) -> Vec<Value> {
 }
 
 pub async fn page_url_for_hint(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str, hint: Option<&TrackHint<'_>>) -> Result<String, String> {
-    if !url.is_empty() && !is_catalog_id(id) {
+    if is_direct_stream_url(url) && !is_catalog_id(id) {
         return Ok(url.to_string());
     }
     let q = query.trim();
@@ -1387,10 +1601,23 @@ pub async fn page_url_for_hint(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str,
         return Ok(u.clone());
     }
     let found = ytm_search(ctx, q).await.unwrap_or_default();
-    let first = match hint.filter(|h| !h.title.trim().is_empty()) {
-        Some(h) => exact_match(&found, h).ok_or("No exact match for this track on YouTube Music. Find it through the search so that the right one plays")?,
-        None => best_match(&found, None).ok_or("could not find the track on YouTube")?,
+    let active_hint = hint.filter(|h| !h.title.trim().is_empty());
+    let mut picked = match active_hint {
+        Some(h) => exact_match(&found, h).cloned(),
+        None => best_match(&found, None).cloned(),
     };
+    if picked.is_none() {
+        let yt_found = ytdlp_search(ctx, "ytsearch", q, 10, "youtube").await;
+        picked = match active_hint {
+            Some(h) => exact_match(&yt_found, h).cloned(),
+            None => best_match(&yt_found, None).cloned(),
+        };
+    }
+    let first = picked.ok_or(if active_hint.is_some() {
+        "No exact match for this track on YouTube Music. Find it through the search so that the right one plays"
+    } else {
+        "could not find the track on YouTube"
+    })?;
     let page = text(first.get("url")).to_string();
     insert_stream_cache_with_ttl(ctx, key, page.clone(), STREAM_TTL);
     Ok(page)
@@ -1577,25 +1804,27 @@ async fn resolve_direct_inner(ctx: &Arc<Ctx>, page_url: &str, force_refresh: boo
 pub async fn stream_info(ctx: &Arc<Ctx>, q: &std::collections::HashMap<String, String>) -> Result<Value, String> {
     let get = |k: &str| q.get(k).cloned().unwrap_or_default();
     let mut url = get("url");
+    let has_direct_url = is_direct_stream_url(&url);
     let for_share = get("forShare") == "1";
     let force_ytdlp = matches!(q.get("forceYtDlp").map(String::as_str), Some("1" | "true"));
-    if force_ytdlp && !url.is_empty() {
+    if force_ytdlp && has_direct_url {
         ctx.stream_cache.lock().unwrap().remove(&url);
     }
     if !for_share && !force_ytdlp {
         let id = get("id");
         let cached = if id.is_empty() { None } else { crate::cache::find(ctx, &id) }
-            .or_else(|| if url.is_empty() { None } else { crate::cache::find(ctx, &crate::cache::key_for(&url)) })
+            .or_else(|| if !has_direct_url { None } else { crate::cache::find(ctx, &crate::cache::key_for(&url)) })
             .or_else(|| crate::cache::find_by_meta(ctx, &get("artist"), &get("title")));
         if let Some((key, _)) = cached {
             let local = format!("http://127.0.0.1:{}/api/local-track?id={}", ctx.port, urlencode(&key));
             return Ok(json!({ "success": true, "isLocal": true, "streamUrl": local, "rawStreamUrl": local, "proxyUrl": local, "isHls": false }));
         }
     }
-    if url.is_empty() || is_catalog_id(&get("id")) {
-        let query = if !get("q").is_empty() { get("q") } else { format!("{} {}", get("artist"), get("title")) };
-        let (h_artist, h_title) = (get("artist"), get("title"));
-        let dur_hint = get("duration").parse::<f64>().unwrap_or(0.0);
+    let query = if !get("q").is_empty() { get("q") } else { format!("{} {}", get("artist"), get("title")) };
+    let (h_artist, h_title) = (get("artist"), get("title"));
+    let dur_hint = get("duration").parse::<f64>().unwrap_or(0.0);
+    let needs_lookup = !has_direct_url || is_catalog_id(&get("id"));
+    if needs_lookup {
         if force_ytdlp {
             let search_key = format!("search:{}:{}", query.trim().to_lowercase(), (dur_hint / 5.0) as u64);
             ctx.stream_cache.lock().unwrap().remove(&search_key);
@@ -1611,7 +1840,38 @@ pub async fn stream_info(ctx: &Arc<Ctx>, q: &std::collections::HashMap<String, S
             return Ok(json!({ "success": true, "isLocal": true, "streamUrl": local, "rawStreamUrl": local, "proxyUrl": local, "isHls": false }));
         }
     }
-    let raw = resolve_direct_inner(ctx, &url, force_ytdlp).await?;
+    let raw = match resolve_direct_inner(ctx, &url, force_ytdlp).await {
+        Ok(r) => r,
+        Err(first_err) => {
+            let low_err = first_err.to_ascii_lowercase();
+            let can_fallback_meta = !needs_lookup
+                && !h_title.trim().is_empty()
+                && (low_err.contains("drm")
+                    || low_err.contains("unavailable")
+                    || low_err.contains("private video"));
+            if can_fallback_meta {
+                let hint = TrackHint { artist: &h_artist, title: &h_title, duration: dur_hint };
+                let mut cands = ytm_search(ctx, query.trim()).await.unwrap_or_default();
+                cands.retain(|c| text(c.get("url")) != url);
+                let mut alt = exact_match(&cands, &hint).map(|c| text(c.get("url")).to_string());
+                if alt.is_none() {
+                    let mut yt_cands = ytdlp_search(ctx, "ytsearch", query.trim(), 10, "youtube").await;
+                    yt_cands.retain(|c| text(c.get("url")) != url);
+                    alt = exact_match(&yt_cands, &hint).map(|c| text(c.get("url")).to_string());
+                }
+                if let Some(alt_url) = alt.filter(|u| is_direct_stream_url(u))
+                    && let Ok(alt_raw) = resolve_direct_inner(ctx, &alt_url, force_ytdlp).await
+                {
+                    url = alt_url;
+                    alt_raw
+                } else {
+                    return Err(humanize_ytdlp_error(&first_err));
+                }
+            } else {
+                return Err(humanize_ytdlp_error(&first_err));
+            }
+        }
+    };
     let resolved_id = crate::cache::key_for(&url);
     let is_hls = raw.contains(".m3u8");
     let proxied = format!("http://127.0.0.1:{}/api/audio-proxy?url={}", ctx.port, urlencode(&raw));
@@ -2350,5 +2610,52 @@ mod tests {
             stream_ttl_for_url("https://soundcloud.com/a/b", &sc_signed, now),
             Duration::from_secs(600)
         );
+    }
+
+    #[test]
+    fn direct_stream_url_and_catalog_ids_reject_drm_sites_and_11_char_catalog_prefixes() {
+        assert!(is_direct_stream_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(is_direct_stream_url("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RDAMVMdQw4w9WgXcQ"));
+        assert!(is_direct_stream_url("https://youtu.be/dQw4w9WgXcQ?si=abc"));
+        assert!(is_direct_stream_url("https://www.youtube.com/shorts/dQw4w9WgXcQ"));
+        assert!(is_direct_stream_url("https://soundcloud.com/artist/track-name"));
+        assert!(is_direct_stream_url("https://on.soundcloud.com/AbCdEf123"));
+
+        // Catalog / DRM sites and collection pages must never go directly into yt-dlp
+        assert!(!is_direct_stream_url("https://www.deezer.com/track/3135556"));
+        assert!(!is_direct_stream_url("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"));
+        assert!(!is_direct_stream_url("https://music.apple.com/us/album/starlight/123?i=456"));
+        assert!(!is_direct_stream_url("https://music.yandex.ru/album/123/track/456"));
+        assert!(!is_direct_stream_url("https://tidal.com/browse/track/12345"));
+        assert!(!is_direct_stream_url("https://www.youtube.com/playlist?list=PL12345"));
+        assert!(!is_direct_stream_url("https://music.youtube.com/search?q=starlight"));
+        assert!(!is_direct_stream_url("https://soundcloud.com/artist/sets/my-album"));
+
+        // 11-char catalog IDs like dz-31355560 or ym-12345678 must not masquerade as YouTube video IDs
+        assert!(valid_video_id("dQw4w9WgXcQ"));
+        assert!(is_catalog_id("dz-31355560"));
+        assert!(!valid_video_id("dz-31355560"));
+        assert!(!valid_video_id("ym-12345678"));
+        assert!(!valid_video_id("am-12345678"));
+        assert!(!valid_video_id("sp_12345678"));
+
+        assert_eq!(
+            humanize_ytdlp_error("ERROR: [DRM] The requested site is known to use DRM protection. It will NOT be supported."),
+            "This source uses DRM protection and cannot be streamed directly"
+        );
+
+        // Regular YouTube uploads titled "Artist - Song (Official Audio)" on label channels match exact_match,
+        // while remixes/slowed edits and remaster suffixes on normal titles are still distinguished properly.
+        let hint = TrackHint { artist: "RAIZHELL", title: "Nitrous", duration: 133.0 };
+        let yt_candidates = vec![
+            json!({ "id": "wrong111111", "title": "RAIZHELL - Nitrous (Slowed + Reverb)", "artist": "Trash", "duration": 134.0 }),
+            json!({ "id": "right222222", "title": "RAIZHELL - Nitrous (Official Audio)", "artist": "Trash", "duration": 133.0 }),
+        ];
+        let matched = exact_match(&yt_candidates, &hint).expect("should match label-channel Artist - Song upload");
+        assert_eq!(matched["id"], "right222222");
+
+        let muse_hint = TrackHint { artist: "Muse", title: "Starlight", duration: 240.0 };
+        let remaster = vec![json!({ "id": "muse3333333", "title": "Starlight - 2006 Remaster", "artist": "Muse", "duration": 241.0 })];
+        assert_eq!(exact_match(&remaster, &muse_hint).unwrap()["id"], "muse3333333");
     }
 }

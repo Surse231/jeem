@@ -1023,3 +1023,65 @@ test('OTA update release notes and release.ps1 localize update descriptions to t
   curLang = 'en';
   assert.equal(env.api.formatRelativeReleaseTime(twoMinAgo), '2m ago');
 });
+
+test('Catalog and DRM URLs (Deezer, Spotify, Apple, Yandex) never leak to yt-dlp and legacy saved tracks self-heal', () => {
+  const importRs = readRepoFile('src-tauri/src/import.rs');
+  const ytmRs = readRepoFile('src-tauri/src/ytm.rs');
+  const downloadRs = readRepoFile('src-tauri/src/download.rs');
+  const i18nRu2 = readRepoFile('web/src/renderer/i18n-ru-2.js');
+
+  const dzBlock = extractBlock(importRs, 'async fn deezer_import(', '/* ---------- Spotify:');
+  assert.doesNotMatch(dzBlock, /"url":\s*s\(t\.get\("link"\)\)/, 'deezer_import must not attach DRM deezer.com/track links as track.url');
+  assert.doesNotMatch(dzBlock, /"platform":\s*"deezer"/, 'deezer_import tracks must resolve via ytmusic, not raw deezer platform');
+  assert.match(dzBlock, /format!\("dz-\{raw_id\}"\)/, 'deezer_import must prefix Deezer track IDs with dz-');
+  assert.match(ytmRs, /pub fn is_direct_stream_url\(/, 'ytm.rs must validate direct streamable URLs before calling yt-dlp');
+  assert.match(downloadRs, /!ytm::is_direct_stream_url\(&url\)\s*\|\|\s*ytm::is_catalog_id\(&id\)/, 'download.rs must resolve non-streamable catalog URLs via search');
+
+  const helperBlock = extractBlock(
+    appJs,
+    '  const CATALOG_ID_PREFIX_RE =',
+    '  function closeSbInlinePresets()'
+  );
+  const env = {
+    URL,
+    String,
+    Boolean,
+    window: {},
+    isStaticTikTokTrack: (t) => Boolean(t && t.platform === 'tiktok')
+  };
+  vm.runInNewContext(helperBlock, env);
+
+  const { isRealYoutubeVideoId, isDirectStreamTrackUrl, repairCatalogTrack, humanizeStreamError } = env.window;
+  assert.equal(isRealYoutubeVideoId('dQw4w9WgXcQ'), true);
+  assert.equal(isRealYoutubeVideoId('dz-31355560'), false, '11-char dz-XXXXXXXX ID must not be treated as YouTube ID');
+  assert.equal(isRealYoutubeVideoId('ym-12345678'), false, '11-char ym-XXXXXXXX ID must not be treated as YouTube ID');
+
+  assert.equal(isDirectStreamTrackUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), true);
+  assert.equal(isDirectStreamTrackUrl('https://soundcloud.com/artist/track'), true);
+  assert.equal(isDirectStreamTrackUrl('https://www.deezer.com/track/3135556'), false);
+  assert.equal(isDirectStreamTrackUrl('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC'), false);
+  assert.equal(isDirectStreamTrackUrl('https://music.apple.com/us/album/x/1?i=2'), false);
+  assert.equal(isDirectStreamTrackUrl('https://music.yandex.ru/album/1/track/2'), false);
+
+  const legacySavedDeezer = {
+    id: '3135556',
+    title: 'Harder, Better, Faster, Stronger',
+    artist: 'Daft Punk',
+    url: 'https://www.deezer.com/track/3135556',
+    platform: 'deezer'
+  };
+  assert.equal(repairCatalogTrack(legacySavedDeezer), true);
+  assert.equal(legacySavedDeezer.id, 'dz-3135556');
+  assert.equal(legacySavedDeezer.url, '');
+  assert.equal(legacySavedDeezer.platform, 'ytmusic');
+  assert.equal(repairCatalogTrack(legacySavedDeezer), false, 'Second pass on repaired track should be a no-op');
+
+  const cleanMsg = humanizeStreamError('ERROR: [DRM] The requested site is known to use DRM protection. It will NOT be supported.');
+  assert.equal(cleanMsg, 'This source uses DRM protection and cannot be streamed directly');
+  assert.ok(i18nRu2.includes(`"${cleanMsg}":`), 'i18n-ru-2.js must contain Russian translation for humanized DRM error');
+
+  const catalogRs = readRepoFile('src-tauri/src/catalog.rs');
+  assert.match(catalogRs, /ytm_playlist_search\(ctx,\s*q,\s*12\)/, 'catalog::playlist_search must fall back to YouTube Music playlists when Deezer returns empty');
+  const preloadBlock = extractBlock(appJs, '  async function preloadNextTrackStream(', '  function prefetchUpcomingQueueStreams()');
+  assert.doesNotMatch(preloadBlock, /\/api\/search\?q=/, 'preloadNextTrackStream must not overwrite queued playlist tracks with unverified /api/search?limit=1 hits');
+});

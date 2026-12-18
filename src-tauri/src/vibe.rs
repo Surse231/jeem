@@ -153,7 +153,7 @@ fn keyword(settings: &Value, russian: bool) -> Option<String> {
 }
 
 fn is_youtube_id(id: &str) -> bool {
-    id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    ytm::valid_video_id(id)
 }
 
 fn track_key(artist: &str, title: &str) -> String {
