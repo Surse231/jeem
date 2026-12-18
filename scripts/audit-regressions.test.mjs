@@ -962,3 +962,64 @@ test('Top-right close button closes app by default for new/existing users, deleg
   i18nEnv.window.applyI18n();
   assert.equal(applyCalls, 2, 'Subsequent applyI18n -> jeem:langchange must not re-invoke applyI18n');
 });
+
+test('OTA update release notes and release.ps1 localize update descriptions to the user UI language', () => {
+  const releasePs1 = readRepoFile('scripts/release.ps1');
+  const docsHtml = readRepoFile('docs/index.html');
+  assert.match(releasePs1, /NotesRu/, 'release.ps1 must support -NotesRu');
+  assert.match(releasePs1, /NotesEn/, 'release.ps1 must support -NotesEn');
+  assert.match(releasePs1, /lang:ru/, 'release.ps1 must enforce <!-- lang:ru --> block');
+  assert.match(releasePs1, /lang:en/, 'release.ps1 must enforce <!-- lang:en --> block');
+  assert.match(docsHtml, /function\s+pickSiteReleaseNotes\(/, 'docs/index.html must localize release notes by site language');
+
+  const otaBlock = extractBlock(
+    appJs,
+    '    function getUiLangShort() {',
+    '    function populateOtaUpdateSheet('
+  );
+  let curLang = 'ru';
+  const env = {
+    String,
+    Number,
+    Date,
+    Math,
+    Map,
+    localStorage: { getItem: (k) => (k === 'jeem_ui_lang' ? curLang : null) },
+    t: (s) => s,
+    jeemFallbackSafeImageUrl: (u) => u
+  };
+  vm.runInNewContext(`${otaBlock}\nthis.api = { parseGithubReleaseBodyAndBanner, formatRelativeReleaseTime };`, env);
+
+  const bilingualBody = [
+    '<!-- lang:ru -->',
+    '## Баннеры профилей в Сообществе',
+    '- Добавлены персональные баннеры профилей.',
+    '<!-- /lang:ru -->',
+    '',
+    '---',
+    '',
+    '<!-- lang:en -->',
+    '## Community profile banners',
+    '- Added custom profile banners.',
+    '<!-- /lang:en -->'
+  ].join('\n');
+
+  const ruParsed = env.api.parseGithubReleaseBodyAndBanner(bilingualBody, 'ru');
+  assert.equal(ruParsed.matchedLang, true);
+  assert.match(ruParsed.cleanText, /Баннеры профилей в Сообществе/);
+  assert.doesNotMatch(ruParsed.cleanText, /Community profile banners/);
+
+  const enParsed = env.api.parseGithubReleaseBodyAndBanner(bilingualBody, 'en');
+  assert.equal(enParsed.matchedLang, true);
+  assert.match(enParsed.cleanText, /Community profile banners/);
+  assert.doesNotMatch(enParsed.cleanText, /Баннеры профилей в Сообществе/);
+
+  const deParsed = env.api.parseGithubReleaseBodyAndBanner(bilingualBody, 'de');
+  assert.equal(deParsed.matchedLang, false, 'Non-RU/EN UI language should fall back to /api/i18n-batch translation');
+
+  const twoMinAgo = new Date(Date.now() - 125_000).toISOString();
+  curLang = 'ru';
+  assert.equal(env.api.formatRelativeReleaseTime(twoMinAgo), '2 мин назад');
+  curLang = 'en';
+  assert.equal(env.api.formatRelativeReleaseTime(twoMinAgo), '2m ago');
+});

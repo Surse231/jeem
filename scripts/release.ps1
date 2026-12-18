@@ -1,10 +1,25 @@
-# Builds the signed installer and publishes it to the public Surse231/jeem repo.
-# Usage: powershell -File scripts\release.ps1 -Notes "What changed"
-param([string]$Notes = "")
+﻿# Builds the signed installer and publishes it to the public Surse231/jeem repo.
+# Release notes MUST include both Russian and English sections so Jeem displays
+# OTA update notes in each user's selected UI language (ru / en / auto-translated).
+# Usage:
+#   powershell -File scripts\release.ps1 -NotesRu "Что изменилось..." -NotesEn "What changed..."
+param(
+  [string]$Notes = "",
+  [string]$NotesRu = "",
+  [string]$NotesEn = ""
+)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
+
+if (-not [string]::IsNullOrWhiteSpace($NotesRu) -and -not [string]::IsNullOrWhiteSpace($NotesEn)) {
+  $Notes = "<!-- lang:ru -->`n$($NotesRu.Trim())`n<!-- /lang:ru -->`n`n---`n`n<!-- lang:en -->`n$($NotesEn.Trim())`n<!-- /lang:en -->"
+} elseif (-not [string]::IsNullOrWhiteSpace($NotesRu) -and [string]::IsNullOrWhiteSpace($Notes)) {
+  throw "Provide both -NotesRu and -NotesEn so OTA release notes are localized for both Russian and English UI users."
+} elseif ($Notes -notmatch '<!--\s*lang:ru\s*-->' -or $Notes -notmatch '<!--\s*lang:en\s*-->') {
+  throw "Release notes must be localized! Pass -NotesRu '...' -NotesEn '...' (or include both <!-- lang:ru --> and <!-- lang:en --> blocks in -Notes)."
+}
 
 # 1. Verify version consistency across package.json, Cargo.toml, and tauri.conf.json
 $pkg = Get-Content "package.json" -Raw | ConvertFrom-Json

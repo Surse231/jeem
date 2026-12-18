@@ -24623,41 +24623,88 @@ function bindCoverHoldZoom(wrapEl) {
       };
     }
 
-    function formatRelativeReleaseTime(isoDateStr) {
-      if (!isoDateStr) return t('New release');
-      const ts = Date.parse(isoDateStr);
-      if (!Number.isFinite(ts)) return t('New release');
-      const diffSec = Math.max(60, Math.floor((Date.now() - ts) / 1000));
-      if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-      if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-      if (diffSec < 2592000) return `${Math.floor(diffSec / 86400)}d ago`;
-      return `${Math.floor(diffSec / 2592000)}mo ago`;
+    let otaNotesRenderSeq = 0;
+
+    function getUiLangShort() {
+      const raw = String((typeof localStorage !== 'undefined' && localStorage.getItem('jeem_ui_lang')) || 'en').trim().toLowerCase();
+      return raw.split(/[-_]/)[0] || 'en';
     }
 
-    function parseGithubReleaseBodyAndBanner(rawNotes) {
-      let text = String(rawNotes || '');
+    function formatRelativeReleaseTime(isoDateStr) {
+      const lang = getUiLangShort();
+      const isRu = lang === 'ru';
+      if (!isoDateStr) return isRu ? 'Новое обновление' : t('New release');
+      const ts = Date.parse(isoDateStr);
+      if (!Number.isFinite(ts)) return isRu ? 'Новое обновление' : t('New release');
+      const diffSec = Math.max(60, Math.floor((Date.now() - ts) / 1000));
+      if (diffSec < 3600) {
+        const m = Math.floor(diffSec / 60);
+        return isRu ? `${m} мин назад` : `${m}m ago`;
+      }
+      if (diffSec < 86400) {
+        const h = Math.floor(diffSec / 3600);
+        return isRu ? `${h} ч назад` : `${h}h ago`;
+      }
+      if (diffSec < 2592000) {
+        const d = Math.floor(diffSec / 86400);
+        return isRu ? `${d} дн. назад` : `${d}d ago`;
+      }
+      const mo = Math.floor(diffSec / 2592000);
+      return isRu ? `${mo} мес. назад` : `${mo}mo ago`;
+    }
+
+    function pickLocalizedReleaseNotes(rawNotes, uiLang) {
+      const src = String(rawNotes || '');
+      if (!src.trim()) return { text: '', matchedLang: false };
+      const code = String(uiLang || 'en').trim().toLowerCase().split(/[-_]/)[0] || 'en';
+      const blocks = new Map();
+      const re = /<!--\s*lang:([a-z]{2,8})\s*-->([\s\S]*?)<!--\s*\/lang:\1\s*-->/gi;
+      let m;
+      while ((m = re.exec(src)) !== null) {
+        const k = m[1].toLowerCase();
+        const body = m[2].trim();
+        if (body) blocks.set(k, body);
+      }
+      if (blocks.size > 0) {
+        if (blocks.has(code)) return { text: blocks.get(code), matchedLang: true };
+        if (blocks.has('en')) return { text: blocks.get('en'), matchedLang: code === 'en' };
+        const firstKey = blocks.keys().next().value;
+        return { text: blocks.get(firstKey) || '', matchedLang: firstKey === code };
+      }
+      const cleanedProbe = src.replace(/<[^>]+>/g, '').replace(/https?:\/\/\S+/g, '');
+      const hasCyrillic = /[А-Яа-яЁё]/.test(cleanedProbe);
+      if (code === 'ru' && hasCyrillic) return { text: src, matchedLang: true };
+      if (code === 'en' && !hasCyrillic) return { text: src, matchedLang: true };
+      return { text: src, matchedLang: false };
+    }
+
+    function parseGithubReleaseBodyAndBanner(rawNotes, uiLang = getUiLangShort()) {
+      const fullText = String(rawNotes || '');
       let bannerUrl = '';
-      const htmlImgMatch = text.match(/<img[^>]+src=["'](https:\/\/[^"']+)["'][^>]*>/i);
+      const htmlImgMatch = fullText.match(/<img[^>]+src=["'](https:\/\/[^"']+)["'][^>]*>/i);
       if (htmlImgMatch && htmlImgMatch[1]) {
         bannerUrl = jeemFallbackSafeImageUrl(htmlImgMatch[1].trim(), { externalOnly: true });
-        text = text.replace(/<img[^>]*>/gi, '');
       } else {
-        const mdImgMatch = text.match(/!\[[^\]]*\]\((https:\/\/[^\s)]+)\)/i);
+        const mdImgMatch = fullText.match(/!\[[^\]]*\]\((https:\/\/[^\s)]+)\)/i);
         if (mdImgMatch && mdImgMatch[1]) {
           bannerUrl = jeemFallbackSafeImageUrl(mdImgMatch[1].trim(), { externalOnly: true });
-          text = text.replace(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/gi, '');
         }
       }
-      text = text
+      const picked = pickLocalizedReleaseNotes(fullText, uiLang);
+      let text = picked.text
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<img[^>]*>/gi, '')
+        .replace(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/gi, '')
         .replace(/<\/?(?:p|div|br|h[1-6]|ul|ol|li|strong|em|b|i|code|pre|blockquote|hr)[^>]*>/gi, '\n')
         .replace(/<[^>]+>/g, '')
+        .replace(/^\s*---+\s*$/gm, '')
         .replace(/^#{1,6}\s+.*$/gm, (m) => m.replace(/^#{1,6}\s+/, ''))
         .replace(/^\s*[-*•]\s+/gm, '• ')
         .replace(/\*\*([^*]+)\*\*/g, '$1')
         .replace(/`([^`]+)`/g, '$1')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
-      return { cleanText: text, bannerUrl };
+      return { cleanText: text, bannerUrl, matchedLang: picked.matchedLang };
     }
 
     function populateOtaUpdateSheet(info, forceShow = false) {
@@ -24676,18 +24723,61 @@ function bindCoverHoldZoom(wrapEl) {
       const ignoredVer = localStorage.getItem('jeem_ignored_update_ver') || '';
       if (!forceShow && !manualUpdateCheck && rawVer && ignoredVer === rawVer) return;
 
+      const uiLang = getUiLangShort();
+      const renderSeq = ++otaNotesRenderSeq;
       const displayVer = rawVer.endsWith('.0.0') ? ('v' + rawVer.slice(0, -4)) : (rawVer.endsWith('.0') ? ('v' + rawVer.slice(0, -2)) : ('v' + rawVer));
       if (verEl) verEl.textContent = displayVer || 'v0.6.0';
       if (timeEl) timeEl.textContent = formatRelativeReleaseTime(info?.publishedAt || info?.releaseDate || '');
 
-      const { cleanText, bannerUrl } = parseGithubReleaseBodyAndBanner(info?.releaseNotes || '');
-      notesEl.innerHTML = '';
-      const paragraphs = (cleanText || 'Bug fixes, playback improvements, and UI polish.').split(/\n+/).map(s => s.trim()).filter(Boolean);
-      paragraphs.forEach((line) => {
-        const p = document.createElement('p');
-        p.textContent = line;
-        notesEl.appendChild(p);
-      });
+      const { cleanText, bannerUrl, matchedLang } = parseGithubReleaseBodyAndBanner(info?.releaseNotes || '', uiLang);
+      const defaultFallback = uiLang === 'ru'
+        ? 'Исправления ошибок, улучшения воспроизведения и интерфейса.'
+        : 'Bug fixes, playback improvements, and UI polish.';
+      const paragraphs = (cleanText || defaultFallback).split(/\n+/).map(s => s.trim()).filter(Boolean);
+
+      const renderParagraphs = (lines) => {
+        notesEl.innerHTML = '';
+        lines.forEach((line) => {
+          const p = document.createElement('p');
+          p.setAttribute('data-i18n-fixed', 'true');
+          p.textContent = line;
+          notesEl.appendChild(p);
+        });
+      };
+      renderParagraphs(paragraphs);
+
+      if (cleanText && !matchedLang && paragraphs.length > 0) {
+        const cacheKey = `jeem_ota_notes_tr_${rawVer || 'latest'}_${uiLang}`;
+        let cachedLines = null;
+        try {
+          const parsed = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+          if (Array.isArray(parsed) && parsed.length === paragraphs.length) cachedLines = parsed;
+        } catch (_) {}
+        if (cachedLines) {
+          renderParagraphs(cachedLines);
+        } else {
+          const port = state.serverPort || 38472;
+          const deeplKey = localStorage.getItem('jeem_deepl_api_key') || '';
+          fetch(`http://127.0.0.1:${port}/api/i18n-batch`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: uiLang, texts: paragraphs, apiKey: deeplKey })
+          })
+            .then(r => (r.ok ? r.json() : null))
+            .then(data => {
+              if (renderSeq !== otaNotesRenderSeq) return;
+              if (data && data.success && Array.isArray(data.translations) && data.translations.length === paragraphs.length) {
+                const translated = paragraphs.map((orig, idx) => {
+                  const trLine = String(data.translations[idx] || '').trim();
+                  return trLine || orig;
+                });
+                try { localStorage.setItem(cacheKey, JSON.stringify(translated)); } catch (_) {}
+                renderParagraphs(translated);
+              }
+            })
+            .catch(() => {});
+        }
+      }
 
       if (bannerUrl && bannerWrap && bannerImg) {
         bannerImg.src = bannerUrl;
@@ -24873,10 +24963,17 @@ function bindCoverHoldZoom(wrapEl) {
         const wasManual = manualUpdateCheck;
         restoreButton();
         if (wasManual) {
-          showToast('You are using the latest version of Jeem!', 'success');
+          showToast(t('You are using the latest version of Jeem!'), 'success');
         }
       });
     }
+
+    window.addEventListener('jeem:langchange', () => {
+      const modal = document.getElementById('update-modal');
+      if (latestUpdateInfo && modal && !modal.classList.contains('hidden')) {
+        populateOtaUpdateSheet(latestUpdateInfo, true);
+      }
+    });
 
     if (api && api.onUpdateError) {
       api.onUpdateError(() => {

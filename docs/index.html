@@ -410,12 +410,27 @@ function fmtSize(bytes) {
   return (bytes / 1048576).toFixed(1) + (lang === 'ru' ? ' МБ' : ' MB');
 }
 
+function pickSiteReleaseNotes(rawBody, siteLang) {
+  const src = String(rawBody || '');
+  if (!src.trim()) return '';
+  const code = siteLang === 'ru' ? 'ru' : 'en';
+  const blocks = {};
+  const re = /<!--\s*lang:([a-z]{2,8})\s*-->([\s\S]*?)<!--\s*\/lang:\1\s*-->/gi;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const body = m[2].trim();
+    if (body) blocks[m[1].toLowerCase()] = body;
+  }
+  const chosen = blocks[code] || blocks.en || blocks.ru || src;
+  return chosen.replace(/<!--[\s\S]*?-->/g, '').trim();
+}
+
 function renderRelease() {
   if (!release) return;
   const date = new Date(release.published_at).toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-US', { day: 'numeric', month: 'long', year: 'numeric' });
   document.querySelector('.rel-title').textContent = 'Jeem ' + release.tag_name;
   document.querySelector('.rel-date').textContent = date;
-  document.querySelector('.rel-notes').textContent = (release.body || '').trim();
+  document.querySelector('.rel-notes').textContent = pickSiteReleaseNotes(release.body || '', lang);
   const exe = (release.assets || []).find((a) => /setup\.exe$/i.test(a.name));
   const size = exe ? ' · ' + fmtSize(exe.size) : '';
   document.querySelector('.ver').textContent = release.tag_name + size + ' · Windows 10/11 · 64-bit';
