@@ -780,13 +780,18 @@ body:is([data-theme=light],.theme-light,.light,.light-theme) #view-social .sc-ra
 
 /* Profile & Onboarding panel */
 #view-social .sc-panel {
+  --sc-panel-pad: clamp(18px, 3cqi, 28px);
   max-width: 640px;
   margin: 0 auto;
   background: var(--sc-surface);
   border: 1px solid var(--sc-line);
   border-radius: var(--sc-radius);
-  padding: clamp(18px, 3cqi, 28px);
+  padding: var(--sc-panel-pad);
   box-shadow: var(--sc-shadow);
+}
+
+#view-social .sc-profile-panel {
+  overflow: hidden;
 }
 
 #view-social .sc-onboard-hero {
@@ -812,13 +817,20 @@ body:is([data-theme=light],.theme-light,.light,.light-theme) #view-social .sc-ra
   font-size: 14px;
 }
 
+#view-social .sc-profile-hero-card {
+  margin: calc(-1 * var(--sc-panel-pad)) calc(-1 * var(--sc-panel-pad)) 22px;
+  border-bottom: 1px solid var(--sc-line);
+}
+
 #view-social .sc-profile-hero {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 16px;
-  padding-bottom: 20px;
-  margin-bottom: 20px;
-  border-bottom: 1px solid var(--sc-line);
+  padding: 0 var(--sc-panel-pad) 18px;
+  margin-top: -36px;
+  position: relative;
+  z-index: 1;
+  flex-wrap: wrap;
 }
 
 #view-social .sc-profile-meta {
@@ -827,7 +839,8 @@ body:is([data-theme=light],.theme-light,.light,.light-theme) #view-social .sc-ra
   align-items: flex-start;
   gap: 8px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 200px;
+  padding-top: 38px;
 }
 
 #view-social .sc-profile-name-row {
@@ -1152,12 +1165,31 @@ body:is([data-theme=light],.theme-light,.light,.light-theme) #view-social .sc-ra
 }
 
 #view-social .sc-peer-banner {
-  height: clamp(92px, 14cqi, 132px);
+  height: clamp(104px, 16cqi, 152px);
   background:
     radial-gradient(ellipse at 82% 10%, color-mix(in srgb, var(--ui-accent) 44%, transparent), transparent 64%),
     linear-gradient(115deg, color-mix(in srgb, var(--ui-accent) 22%, var(--ui-base)), color-mix(in srgb, var(--ui-accent) 46%, var(--sc-surface)));
   position: relative;
   overflow: hidden;
+}
+
+#view-social .sc-peer-banner-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+#view-social .sc-peer-banner.has-img::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 -1px 0 var(--sc-img-outline);
+  background: linear-gradient(180deg, rgb(0 0 0 / 0.16) 0%, transparent 42%, rgb(0 0 0 / 0.22) 100%);
 }
 
 #view-social .sc-peer-banner svg {
@@ -1764,6 +1796,9 @@ html.force-reduced-motion #view-social button {
   #view-social .sc-profile-hero {
     flex-direction: column;
     align-items: flex-start;
+  }
+  #view-social .sc-profile-meta {
+    padding-top: 4px;
   }
   #view-social .sc-inline-field {
     flex-direction: column;

@@ -24570,8 +24570,8 @@ function bindCoverHoldZoom(wrapEl) {
   (function initUpdateUI() {
     const api = window.electronAPI;
     const $ = (id) => document.getElementById(id);
-    let currentAppVersion = '0.7.0';
-    const formatDisplayVer = (v) => (!v || v === '44.2.0' || v.startsWith('44.2')) ? '0.7.0' : v;
+    let currentAppVersion = '0.7.1';
+    const formatDisplayVer = (v) => (!v || v === '44.2.0' || v.startsWith('44.2')) ? '0.7.1' : v;
     if (api && api.getAppVersion) {
       api.getAppVersion().then((v) => {
         if (v) {
@@ -31016,7 +31016,11 @@ function bindCoverHoldZoom(wrapEl) {
         } catch (_) {}
         if (!img) { showToast(t('This file type cannot be used as an avatar'), 'error'); return; }
         const cropped = await openAvatarCrop(img);
-        if (cropped) { localStorage.setItem(key, cropped); syncLocalAccountUI(); }
+        if (cropped) {
+          localStorage.setItem(key, cropped);
+          syncLocalAccountUI();
+          try { window.dispatchEvent(new CustomEvent('jeem:profilemediachange', { detail: { key } })); } catch (_) {}
+        }
         return;
       }
       try {
@@ -31034,6 +31038,7 @@ function bindCoverHoldZoom(wrapEl) {
         showToast(t('This file is too large to be saved to your Google account'), 'error');
       }
       syncLocalAccountUI();
+      try { window.dispatchEvent(new CustomEvent('jeem:profilemediachange', { detail: { key } })); } catch (_) {}
     } finally {
       profileMediaPicking = false;
     }
@@ -31163,6 +31168,7 @@ function bindCoverHoldZoom(wrapEl) {
     profBannerReset.addEventListener('click', () => {
       localStorage.removeItem('jeem_user_banner');
       syncLocalAccountUI();
+      try { window.dispatchEvent(new CustomEvent('jeem:profilemediachange', { detail: { key: 'jeem_user_banner', reset: true } })); } catch (_) {}
     });
   }
   const profAvatarReset = document.getElementById('btn-profile-avatar-reset');
@@ -31170,6 +31176,7 @@ function bindCoverHoldZoom(wrapEl) {
     profAvatarReset.addEventListener('click', () => {
       localStorage.removeItem('jeem_user_avatar');
       syncLocalAccountUI();
+      try { window.dispatchEvent(new CustomEvent('jeem:profilemediachange', { detail: { key: 'jeem_user_avatar', reset: true } })); } catch (_) {}
     });
   }
   const profNickInput = document.getElementById('profile-nick');
@@ -31241,6 +31248,7 @@ function bindCoverHoldZoom(wrapEl) {
     btnResetAccountAvatar.addEventListener('click', () => {
       localStorage.removeItem('jeem_user_avatar');
       syncLocalAccountUI();
+      try { window.dispatchEvent(new CustomEvent('jeem:profilemediachange', { detail: { key: 'jeem_user_avatar', reset: true } })); } catch (_) {}
     });
   }
 

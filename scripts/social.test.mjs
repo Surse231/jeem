@@ -5,15 +5,21 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../web/src/renderer/social.js', import.meta.url), 'utf8');
 
-async function fixture(ranked, lang = 'ru', meCode = 0) {
+async function fixture(ranked, lang = 'ru', meCode = 0, extra = {}) {
   const calls = [];
   const listeners = {};
+  const winListeners = {};
+  const storage = new Map([['jeem_ui_lang', lang], ...(extra.storage || [])]);
   let copiedText = '';
+  let currentMeAvatar = extra.meAvatar ?? '';
+  let currentMeBanner = extra.meBanner ?? '';
+  let peerBannerMap = new Map(Object.entries(extra.peerBanners || {}));
   const notice = { textContent: '', dataset: {} };
   const nav = { innerHTML: '' };
   const content = { innerHTML: '', textContent: '' };
   const headerCode = { innerHTML: '' };
   const root = {
+    classList: { contains: c => c === 'active' },
     querySelector(sel) {
       if (sel === 'nav') return nav;
       if (sel === '.social-content') return content;
@@ -27,11 +33,19 @@ async function fixture(ranked, lang = 'ru', meCode = 0) {
   };
   const localStorage = {
     getItem(k) {
-      if (k === 'jeem_ui_lang') return lang;
-      return null;
+      return storage.has(k) ? storage.get(k) : null;
+    },
+    setItem(k, v) {
+      storage.set(k, String(v));
+    },
+    removeItem(k) {
+      storage.delete(k);
     }
   };
   const window = {
+    addEventListener(type, fn) {
+      winListeners[type] = fn;
+    },
     electronAPI: {
       socialIdentity: async () => 'a'.repeat(64),
       saveSocialIdentity: async () => true
@@ -55,7 +69,30 @@ async function fixture(ranked, lang = 'ru', meCode = 0) {
       has(k) { return this._map.has(k); }
     },
     setInterval() {},
-    document: { getElementById: id => (id === 'view-social' ? root : null) },
+    Image: class {
+      constructor() {
+        this.width = 1600;
+        this.height = 600;
+      }
+      async decode() {}
+    },
+    document: {
+      hidden: false,
+      getElementById: id => (id === 'view-social' ? root : null),
+      createElement: tag => {
+        if (tag === 'canvas') {
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => ({ drawImage() {} }),
+            toDataURL: (mime) => mime === 'image/webp'
+              ? 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='
+              : 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/'
+          };
+        }
+        return {};
+      }
+    },
     fetch: async (url, options) => {
       if (String(url).includes('api.github.com/repos/Surse231/jeem/releases')) {
         calls.push({ action: 'github_releases', args: {} });
@@ -106,15 +143,44 @@ async function fixture(ranked, lang = 'ru', meCode = 0) {
           })
         };
       }
+      if (action === 'peer') {
+        const pBanner = peerBannerMap.has(args.peer) ? peerBannerMap.get(args.peer) : '';
+        return {
+          ok: true,
+          json: async () => ({
+            id: args.peer,
+            code: 2,
+            nick: 'R0sen',
+            avatar: '',
+            banner: pBanner,
+            relation: 'friend',
+            ranked: true,
+            share_profile: false,
+            friends_count: 1
+          })
+        };
+      }
       if (action === 'find' || action === 'friends' || action === 'top') {
         return { ok: true, json: async () => ([{ id: 'b28a6050-0000-0000-0000-000000000000', code: 1, nick: 'Friend', relation: 'other', place: 1, seconds: 120, plays: 3 }]) };
       }
-      return { ok: true, json: async () => ({ id: 'c1345250-0000-0000-0000-000000000000', code: meCode, nick: args.nick || 'Test', ranked }) };
+      if (action === 'profile') {
+        if (typeof args.avatar === 'string') currentMeAvatar = args.avatar;
+        if (typeof args.banner === 'string') currentMeBanner = args.banner;
+      }
+      const meResp = {
+        id: 'c1345250-0000-0000-0000-000000000000',
+        code: meCode,
+        nick: args.nick || 'Test',
+        avatar: currentMeAvatar,
+        ranked
+      };
+      if (!extra.omitBannerField) meResp.banner = currentMeBanner;
+      return { ok: true, json: async () => meResp };
     }
   };
   vm.runInNewContext(source, env);
   await new Promise(resolve => setImmediate(resolve));
-  return { calls, social: window.JeemSocial, listeners, notice, nav, content, headerCode, getCopied: () => copiedText };
+  return { calls, social: window.JeemSocial, listeners, winListeners, storage, peerBannerMap, notice, nav, content, headerCode, getCopied: () => copiedText };
 }
 
 test('The cloud receives no listening data before opt-in', async () => {
@@ -437,4 +503,66 @@ test('Owner overview (#0) displays installer downloads and all accounts includin
   });
   assert.match(owner.content.innerHTML, /<strong>v0\.6\.8<\/strong>/);
   assert.match(owner.content.innerHTML, /28 скач\./);
+});
+
+test('Avatars and banners sync automatically without checkboxes, render in peer profiles, and block unsafe URLs', async () => {
+  const validWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+  const validJpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
+  const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+  const fx = await fixture(true, 'ru', 0, {
+    storage: [
+      ['jeem_user_avatar', samplePng],
+      ['jeem_user_banner', samplePng]
+    ],
+    peerBanners: {
+      'af54248e-0000-0000-0000-000000000000': validWebp,
+      'evil-svg-0000-0000-0000-000000000000': 'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+',
+      'evil-http-000-0000-0000-000000000000': 'http://127.0.0.1:38472/api/clear-offline-library'
+    }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+
+  // 1. Existing local avatar and banner sync automatically on startup without any user clicks
+  const autoSyncCall = fx.calls.find(c => c.action === 'profile');
+  assert.ok(autoSyncCall, 'Local avatar and banner should auto-sync on boot');
+  assert.equal(autoSyncCall.args.avatar, validJpeg);
+  assert.equal(autoSyncCall.args.banner, validWebp);
+
+  await fx.social.open();
+
+  // 2. My Profile displays the synced avatar & banner and has NO avatar/banner checkboxes
+  await fx.listeners.click({
+    target: { closest: () => ({ dataset: { action: 'tab', id: 'profile' }, disabled: false }) }
+  });
+  assert.match(fx.content.innerHTML, /class="sc-peer-banner has-img"/);
+  assert.doesNotMatch(fx.content.innerHTML, /name="avatar"|name="clear"|name="banner"|name="clear_banner"|data-action="sync-banner"/);
+
+  // 3. Viewing R0sen's profile renders his custom cloud banner image instead of default wave SVG
+  await fx.listeners.click({
+    target: { closest: () => ({ dataset: { action: 'peer', id: 'af54248e-0000-0000-0000-000000000000' }, disabled: false }) }
+  });
+  assert.match(fx.content.innerHTML, /class="sc-peer-banner has-img"/);
+  assert.match(fx.content.innerHTML, /class="sc-peer-banner-img"[^>]*src="data:image\/webp;base64,/);
+
+  // 4. Unsafe SVG or loopback/external HTTP banner strings are rejected and fall back to wave SVG
+  for (const badId of ['evil-svg-0000-0000-0000-000000000000', 'evil-http-000-0000-0000-000000000000']) {
+    await fx.listeners.click({
+      target: { closest: () => ({ dataset: { action: 'peer', id: badId }, disabled: false }) }
+    });
+    assert.doesNotMatch(fx.content.innerHTML, /sc-peer-banner-img/);
+    assert.doesNotMatch(fx.content.innerHTML, /127\.0\.0\.1|image\/svg\+xml/);
+    assert.match(fx.content.innerHTML, /<svg viewBox="0 0 1100 180"/);
+  }
+
+  // 5. Resetting banner or avatar in Jeem's main profile automatically clears it in the cloud too
+  fx.storage.delete('jeem_user_banner');
+  await fx.winListeners['jeem:profilemediachange']({ detail: { key: 'jeem_user_banner', reset: true } });
+  assert.equal(fx.calls.at(-1).action, 'profile');
+  assert.equal(fx.calls.at(-1).args.banner, '');
+
+  fx.storage.delete('jeem_user_avatar');
+  await fx.winListeners['jeem:profilemediachange']({ detail: { key: 'jeem_user_avatar', reset: true } });
+  assert.equal(fx.calls.at(-1).action, 'profile');
+  assert.equal(fx.calls.at(-1).args.avatar, '');
 });

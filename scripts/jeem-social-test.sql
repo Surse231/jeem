@@ -57,8 +57,15 @@ begin
 
  perform public.jeem_social(a,'invite',jsonb_build_object('peer',pb->>'id'));
  perform public.jeem_social(b,'accept',jsonb_build_object('peer',pa->>'id'));
+ perform public.jeem_social(b,'profile','{"nick":"Глеб Ланской","banner":"data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="}');
  r:=public.jeem_social(a,'peer',jsonb_build_object('peer',pb->>'id'));
  if r->>'relation' is distinct from 'friend' or (r->>'code')::bigint <> (pb->>'code')::bigint then raise exception 'friend_relation_failed'; end if;
+ if r->>'banner' is distinct from 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=' then raise exception 'peer_banner_failed'; end if;
+ begin
+   perform public.jeem_social(b,'profile','{"nick":"Глеб Ланской","banner":"https://evil.example/banner.png"}');
+   raise exception 'accepted_external_banner';
+ exception when others then null; end;
+ perform public.jeem_social(b,'profile','{"nick":"Глеб Ланской","banner":""}');
  perform public.jeem_social(b,'remove',jsonb_build_object('peer',pa->>'id'));
 
  -- Showcase URL SSRF/CSRF rejections & valid https:// acceptance

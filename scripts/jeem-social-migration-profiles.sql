@@ -370,12 +370,26 @@ revoke all on sequence jeem.people_code_seq from public, anon, authenticated;
 alter table jeem.people drop constraint if exists people_nick_check;
 alter table jeem.people drop constraint if exists people_nick_valid;
 alter table jeem.people drop constraint if exists people_showcase_size;
+alter table jeem.people drop constraint if exists people_banner_valid;
 
 alter table jeem.people
   add column if not exists code bigint,
+  add column if not exists banner text not null default '',
   add column if not exists share_profile boolean not null default false,
   add column if not exists showcase jsonb not null default '{}'::jsonb,
   add column if not exists showcase_at timestamptz;
+
+update jeem.people
+set banner = ''
+where length(banner) > 65536
+   or (banner <> '' and banner !~ '^data:image/(jpeg|webp);base64,[a-zA-Z0-9+/=]+$');
+
+alter table jeem.people
+  add constraint people_banner_valid
+  check (
+    length(banner) <= 65536
+    and (banner = '' or banner ~ '^data:image/(jpeg|webp);base64,[a-zA-Z0-9+/=]+$')
+  );
 
 alter table jeem.people
   alter column code set default nextval('jeem.people_code_seq');
@@ -535,7 +549,7 @@ begin
   if token is null
     or token !~ '^[0-9a-f]{64}$'
     or args is null
-    or octet_length(args::text) > 18000
+    or octet_length(args::text) > 96000
     or strpos(args::text, '\u0000') > 0 then
     raise exception 'invalid';
   end if;
@@ -545,7 +559,7 @@ begin
     cleaned_nick := jeem.clean_nick(args->>'nick');
     issue := jeem.nick_issue(cleaned_nick);
     if issue is not null then raise exception '%', issue; end if;
-    insert into jeem.people(secret,nick,avatar) values(hashed,cleaned_nick,coalesce(args->>'avatar',''));
+    insert into jeem.people(secret,nick,avatar,banner) values(hashed,cleaned_nick,coalesce(args->>'avatar',''),coalesce(args->>'banner',''));
   end if;
 
   select * into me from jeem.people where secret=hashed for no key update;
@@ -560,6 +574,7 @@ begin
     update jeem.people set
       nick=cleaned_nick,
       avatar=coalesce(args->>'avatar',avatar),
+      banner=coalesce(args->>'banner',banner),
       ranked=coalesce((args->>'ranked')::boolean, ranked),
       share_profile=coalesce((args->>'share_profile')::boolean, share_profile),
       showcase=case when coalesce((args->>'share_profile')::boolean, share_profile) then showcase else '{}'::jsonb end,
@@ -573,6 +588,7 @@ begin
       'code',me.code,
       'nick',me.nick,
       'avatar',me.avatar,
+      'banner',me.banner,
       'ranked',me.ranked,
       'share_profile',me.share_profile
     );
@@ -644,6 +660,7 @@ begin
       'code', target.code,
       'nick', target.nick,
       'avatar', target.avatar,
+      'banner', target.banner,
       'relation', rel,
       'ranked', target.ranked,
       'share_profile', target.share_profile,

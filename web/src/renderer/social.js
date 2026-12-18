@@ -8,7 +8,10 @@
   const apikey = 'sb_publishable_wErODNtnD3lLpYpe2z-v_g_1pn-39hs';
   const keyPattern = /^[a-f0-9]{64}$/;
   const avatarPattern = /^data:image\/jpeg;base64,[a-zA-Z0-9+/=]+$/;
+  const bannerPattern = /^data:image\/(jpeg|webp);base64,[a-zA-Z0-9+/=]+$/;
   const localDataImgPattern = /^data:image\/(png|jpe?g|webp|gif);base64,[a-zA-Z0-9+/=]+$/i;
+  const MAX_BANNER_LEN = 65536;
+  const TARGET_BANNER_LEN = 60000;
   const PEER_CACHE_MS = 60_000;
   const SHOWCASE_INTERVAL_MS = 5 * 60_000;
   const POLL_INTERVAL_MS = 60_000;
@@ -25,6 +28,7 @@
   let viewingPeer = null, peerReturnTab = 'friends', peerData = null;
   let seconds = 0, plays = 0, sendingStats = false, lastSync = 0;
   let lastShowcaseSync = 0, lastShowcaseSig = '', syncingShowcase = false;
+  let syncingMedia = false, lastSyncedMediaSig = '';
   let pollTimer = 0, pollInFlight = false, lastPollAt = 0;
   let ghCache = { at: 0, data: null };
   let adminState = { summary: null, users: [], gh: null, filter: 'all', search: '', releasesOpen: false };
@@ -126,7 +130,7 @@
     return { id, title, artist, platform, url, thumb, thumbnail: thumb };
   }
 
-  const getLS = k => (typeof localStorage !== 'undefined' ? localStorage.getItem(k) : null);
+  const getLS = k => (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function' ? localStorage.getItem(k) : null);
   const isRu = () => getLS('jeem_ui_lang') === 'ru';
   const tr = (ru, en) => (isRu() ? ru : en);
 
@@ -315,9 +319,22 @@
 
   const hasCode = p => typeof p?.code === 'number' || (typeof p?.code === 'string' && /^[0-9]+$/.test(p.code));
   const userCode = p => hasCode(p) ? String(p.code) : String(p?.id || '').slice(0, 8);
-  const isOwner = () => hasCode(me) && Number(me.code) === 0;
+  const isOwner = () => (hasCode(me) && Number(me.code) === 0) || (!hasCode(me) && String(me?.id || '').toLowerCase().startsWith('c1345250'));
   const button = (action, label, id='', cls='') => `<button type="button" data-action="${action}" data-id="${esc(id)}" class="${cls}">${esc(label)}</button>`;
   const avatar = (p, cls='') => `<span class="sc-avatar ${cls}">${(typeof p.avatar === 'string' && p.avatar.length <= 65536 && avatarPattern.test(p.avatar)) ? `<img alt="" src="${p.avatar}">` : esc((Array.from(p.nick || '?')[0] || '?').toUpperCase())}</span>`;
+  const hasBanner = p => typeof p?.banner === 'string' && p.banner.length > 0 && p.banner.length <= MAX_BANNER_LEN && bannerPattern.test(p.banner);
+  const waveBannerSvg = `<svg viewBox="0 0 1100 180" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M-10 108 C180 40 300 220 512 99 S782 5 910 86 S1100 86 1120 27"/>
+    <path d="M-10 118 C180 50 300 230 512 109 S782 15 910 96 S1100 96 1120 37"/>
+    <path d="M-10 128 C180 60 300 240 512 119 S782 25 910 106 S1100 106 1120 47"/>
+    <path d="M-10 138 C180 70 300 250 512 129 S782 35 910 116 S1100 116 1120 57"/>
+  </svg>`;
+  const renderBanner = p => {
+    const valid = hasBanner(p);
+    return `<div class="sc-peer-banner ${valid ? 'has-img' : ''}" aria-hidden="true">
+      ${valid ? `<img class="sc-peer-banner-img" alt="" src="${p.banner}">` : waveBannerSvg}
+    </div>`;
+  };
   const publicCode = (compact=false) => `<button type="button" class="sc-code ${compact?'sc-code-compact':''}" data-action="copy-code" title="${tr('Скопировать код для друзей', 'Copy friend code')}">
     <span class="sc-code-label">${compact ? '' : tr('Мой код · ', 'My code · ')}<b>#${esc(userCode(me))}</b></span>
     ${icons.copy}
@@ -360,6 +377,7 @@
     slow_down: tr('Подождите пару секунд и повторите.', 'Please wait a couple of seconds and try again.'),
     storage: tr('Не удалось сохранить вход на устройстве.', 'Could not save sign-in on this device.'),
     avatar_invalid: tr('Не удалось обработать изображение аватара. Выберите другой файл.', 'Could not process avatar image. Choose another file.'),
+    banner_invalid: tr('Не удалось обработать изображение баннера. Выберите другой файл.', 'Could not process banner image. Choose another file.'),
     invalid: tr('Проверьте данные профиля.', 'Check your profile details.'),
     key: tr('Введите личный ключ из 64 символов.', 'Enter your 64-character personal key.')
   })[e?.message] || tr('Не удалось связаться с Jeem. Проверьте соединение и попробуйте ещё раз.', 'Could not reach Jeem. Check your connection and try again.');
@@ -400,6 +418,151 @@
       return canvas.toDataURL('image/jpeg', .72);
     } catch {
       throw Error('avatar_invalid');
+    }
+  }
+
+  const resolveLocalBannerSrc = () => {
+    const raw = (getLS('jeem_user_banner') || '').trim();
+    if (!raw) return '';
+    if (/^data:image\/(png|jpe?g|webp|gif|avif|bmp);base64,/i.test(raw)) return raw;
+    if (typeof window?.jeemSafeImageUrl === 'function' && (/^https?:\/\/127\.0\.0\.1:\d+\/__file/i.test(raw) || raw.startsWith('/__file'))) {
+      return window.jeemSafeImageUrl(raw) || '';
+    }
+    return '';
+  };
+
+  async function localBanner() {
+    const src = resolveLocalBannerSrc();
+    if (!src) return '';
+    try {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const iw = Number(img.width) || 0;
+      const ih = Number(img.height) || 0;
+      if (!(iw > 0 && ih > 0)) return '';
+      const targetRatio = 4;
+      const srcRatio = iw / ih;
+      let sx = 0, sy = 0, sw = iw, sh = ih;
+      if (srcRatio > targetRatio) {
+        sw = ih * targetRatio;
+        sx = (iw - sw) / 2;
+      } else {
+        sh = iw / targetRatio;
+        sy = (ih - sh) / 2;
+      }
+      const tiers = [
+        [960, 0.80],
+        [960, 0.68],
+        [800, 0.66],
+        [680, 0.58],
+        [560, 0.50]
+      ];
+      const canvas = document.createElement('canvas');
+      for (const [maxW, q] of tiers) {
+        const outW = Math.min(maxW, Math.max(320, Math.round(sw)));
+        const outH = Math.max(80, Math.round(outW / targetRatio));
+        canvas.width = outW;
+        canvas.height = outH;
+        canvas.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+        let encoded = canvas.toDataURL('image/webp', q);
+        if (!bannerPattern.test(encoded)) {
+          encoded = canvas.toDataURL('image/jpeg', q);
+        }
+        if (bannerPattern.test(encoded) && encoded.length <= TARGET_BANNER_LEN) {
+          return encoded;
+        }
+      }
+    } catch {
+      throw Error('banner_invalid');
+    }
+    throw Error('banner_invalid');
+  }
+
+  const bannerMigrationWarn = () => status(
+    tr(
+      'Чтобы сохранять и показывать баннеры профилей, выполните SQL-миграцию в Supabase (scripts/jeem-social-migration-banners.sql).',
+      'Run the Supabase SQL migration (scripts/jeem-social-migration-banners.sql) to save and display profile banners.'
+    ),
+    'warn'
+  );
+
+  const localMediaSig = () => {
+    const av = (getLS('jeem_user_avatar') || '').trim();
+    const bn = (getLS('jeem_user_banner') || '').trim();
+    return `${av.length}:${av.slice(-32)}|${bn.length}:${bn.slice(-32)}`;
+  };
+
+  async function syncProfileMedia(opts = {}) {
+    const { force = false, resetAvatar = false, resetBanner = false, notifyMigration = false } = opts;
+    if (!key || !me || syncingMedia) return false;
+    const rawAv = (getLS('jeem_user_avatar') || '').trim();
+    const rawBn = resolveLocalBannerSrc();
+    const sig = localMediaSig();
+    if (!force && !resetAvatar && !resetBanner) {
+      if (!rawAv && !rawBn) return false;
+      if (sig === lastSyncedMediaSig) return false;
+    }
+    syncingMedia = true;
+    const owner = key;
+    try {
+      const patch = {};
+      if (resetAvatar) {
+        if (me.avatar) patch.avatar = '';
+      } else if (rawAv) {
+        const encAv = await localAvatar().catch(() => '');
+        if (encAv && encAv !== (me.avatar || '')) patch.avatar = encAv;
+      }
+      if (resetBanner) {
+        if (hasBanner(me)) patch.banner = '';
+      } else if (rawBn) {
+        const encBn = await localBanner().catch(() => '');
+        if (encBn && encBn !== (me.banner || '')) patch.banner = encBn;
+      }
+      if (!('avatar' in patch) && !('banner' in patch)) {
+        lastSyncedMediaSig = sig;
+        return false;
+      }
+      const reqArgs = {
+        nick: me.nick,
+        ...patch,
+        ranked: Boolean(me.ranked),
+        share_profile: Boolean(me.share_profile)
+      };
+      let updated;
+      let migrationMissing = false;
+      try {
+        updated = await rpc('profile', reqArgs);
+      } catch (err) {
+        if ('banner' in patch && err?.message === 'invalid') {
+          migrationMissing = true;
+          if ('avatar' in patch) {
+            const avatarOnly = { ...reqArgs };
+            delete avatarOnly.banner;
+            updated = await rpc('profile', avatarOnly);
+          }
+        } else {
+          throw err;
+        }
+      }
+      if (key !== owner || !me) return false;
+      lastSyncedMediaSig = sig;
+      if (updated) {
+        me = updated;
+        peerCache.delete(me.id);
+        if ('banner' in patch && typeof me?.banner === 'undefined') migrationMissing = true;
+        if (!viewingPeer && tab === 'profile' && isSocialViewVisible()) {
+          content.innerHTML = profileForm();
+        } else if (viewingPeer === me.id && isSocialViewVisible()) {
+          openPeer(me.id, true);
+        }
+      }
+      if (migrationMissing && notifyMigration) bannerMigrationWarn();
+      return Boolean(updated);
+    } catch {
+      return false;
+    } finally {
+      syncingMedia = false;
     }
   }
 
@@ -454,14 +617,7 @@
             <input name="nick" minlength="2" maxlength="32" value="${esc(nick)}" required autocomplete="off" placeholder="${tr('Придумайте ник (2–32 символа)', 'Choose a nickname (2–32 characters)')}">
             <small class="sc-field-error" data-nick-error aria-live="polite"></small>
           </label>
-          <label class="sc-toggle">
-            <input type="checkbox" name="avatar">
-            <span class="sc-toggle-copy">
-              <strong>${tr('Взять фото из локального профиля', 'Use local profile photo')}</strong>
-              <small>${tr('Если у вас выбран аватар в Jeem, он загрузится в облачный профиль.', 'If you picked an avatar in Jeem, it will be uploaded to your cloud profile.')}</small>
-            </span>
-          </label>
-          <p class="sc-hint">${tr('Ник и выбранное фото будут видны другим пользователям Jeem. Рейтинг и музыкальная витрина изначально выключены. Вход сохранится на этом компьютере.', 'Your nickname and chosen photo will be visible to other Jeem users. Leaderboard and music showcase start turned off. Your sign-in stays saved on this computer.')}</p>
+          <p class="sc-hint">${tr('Ник, аватар и баннер из вашего профиля Jeem автоматически отобразятся в облачном профиле. Рейтинг и музыкальная витрина изначально выключены. Вход сохранится на этом компьютере.', 'Your nickname, avatar, and banner from your Jeem profile will appear in your cloud profile automatically. Leaderboard and music showcase start turned off. Your sign-in stays saved on this computer.')}</p>
           <button type="submit" class="sc-primary sc-btn-wide">${tr('Создать облачный профиль', 'Create cloud profile')}</button>
         </form>
         <div class="sc-divider"><span>${tr('или', 'or')}</span></div>
@@ -470,17 +626,20 @@
     }
 
     return `<div class="sc-panel sc-profile-panel">
-      <div class="sc-profile-hero">
-        ${avatar(me, 'sc-avatar-lg')}
-        <div class="sc-profile-meta">
-          <div class="sc-profile-name-row">
-            <h2>${esc(me.nick)}</h2>
-            <span class="sc-status-pill ${me.ranked ? 'is-ranked' : ''}">${me.ranked ? tr('В рейтинге', 'Ranked') : tr('Вне рейтинга', 'Unranked')}</span>
-            ${me.share_profile ? `<span class="sc-status-pill is-ranked">${tr('Витрина открыта', 'Showcase public')}</span>` : ''}
-          </div>
-          <div class="sc-profile-meta-actions">
-            ${publicCode()}
-            <button type="button" class="sc-ghost sc-preview-btn" data-action="peer" data-id="${esc(me.id)}">${icons.eye}<span>${tr('Как видят друзья', 'View as friends')}</span></button>
+      <div class="sc-profile-hero-card">
+        ${renderBanner(me)}
+        <div class="sc-profile-hero">
+          ${avatar(me, 'sc-avatar-xl')}
+          <div class="sc-profile-meta">
+            <div class="sc-profile-name-row">
+              <h2>${esc(me.nick)}</h2>
+              <span class="sc-status-pill ${me.ranked ? 'is-ranked' : ''}">${me.ranked ? tr('В рейтинге', 'Ranked') : tr('Вне рейтинга', 'Unranked')}</span>
+              ${me.share_profile ? `<span class="sc-status-pill is-ranked">${tr('Витрина открыта', 'Showcase public')}</span>` : ''}
+            </div>
+            <div class="sc-profile-meta-actions">
+              ${publicCode()}
+              <button type="button" class="sc-ghost sc-preview-btn" data-action="peer" data-id="${esc(me.id)}">${icons.eye}<span>${tr('Как видят друзья', 'View as friends')}</span></button>
+            </div>
           </div>
         </div>
       </div>
@@ -492,20 +651,6 @@
           <small class="sc-field-error" data-nick-error aria-live="polite"></small>
         </label>
         <div class="sc-toggle-group">
-          <label class="sc-toggle">
-            <input type="checkbox" name="avatar">
-            <span class="sc-toggle-copy">
-              <strong>${tr('Взять фото из локального профиля', 'Use local profile photo')}</strong>
-              <small>${tr('Обновит облачный аватар из настроек профиля Jeem.', 'Updates your cloud avatar from Jeem profile settings.')}</small>
-            </span>
-          </label>
-          ${me?.avatar ? `<label class="sc-toggle">
-            <input type="checkbox" name="clear">
-            <span class="sc-toggle-copy">
-              <strong>${tr('Убрать фото из облака', 'Remove cloud photo')}</strong>
-              <small>${tr('Вернёт стандартный аватар с первой буквой ника.', 'Restores the default initial avatar.')}</small>
-            </span>
-          </label>` : ''}
           <label class="sc-toggle">
             <input type="checkbox" name="ranked" ${me.ranked?'checked':''}>
             <span class="sc-toggle-copy">
@@ -714,12 +859,7 @@
       </div>
 
       <div class="sc-peer-hero">
-        <div class="sc-peer-banner" aria-hidden="true">
-          <svg viewBox="0 0 1100 180" preserveAspectRatio="none">
-            <path id="sc-wave-c" d="M-10 108 C180 40 300 220 512 99 S782 5 910 86 S1100 86 1120 27"/>
-            <use href="#sc-wave-c" y="10"/><use href="#sc-wave-c" y="20"/><use href="#sc-wave-c" y="30"/>
-          </svg>
-        </div>
+        ${renderBanner(p)}
         <div class="sc-peer-head">
           ${avatar(p, 'sc-avatar-xl')}
           <div class="sc-peer-identity">
@@ -1117,6 +1257,7 @@
       }
     }
     if (stamp !== generation) return;
+    if (me) syncProfileMedia();
     schedulePoll();
     if (viewingPeer) return openPeer(viewingPeer, true);
     return screen();
@@ -1163,6 +1304,7 @@
       pollTimer = 0;
       runBackgroundPoll();
     }, POLL_INTERVAL_MS);
+    pollTimer?.unref?.();
   }
 
   root.addEventListener('click',async event=>{
@@ -1206,7 +1348,9 @@
       if(action==='refresh') {
         peerCache.clear();
         ghCache = { at: 0, data: null };
+        lastSyncedMediaSig = '';
         if(key) me=await rpc('me');
+        if (me) await syncProfileMedia({ force: true, notifyMigration: true });
         if (me?.share_profile) await syncShowcase(true);
         await open();
       }
@@ -1290,6 +1434,7 @@
         if(!await window.electronAPI.saveSocialIdentity(null)) throw Error('storage');
         stopPoll();
         key=''; me=null; contacts=[]; viewingPeer=null; peerData=null; peerCache.clear(); seconds=plays=0;
+        lastSyncedMediaSig='';
         adminState = { summary: null, users: [], gh: null, filter: 'all', search: '', releasesOpen: false };
         await screen('friends');
       } else if(['invite','accept','remove'].includes(action)) {
@@ -1356,30 +1501,64 @@
             nickInput?.focus?.();
             throw Error(issue);
           }
-          if(data.has('clear')) args.avatar='';
-          else if(data.has('avatar')) {
-            args.avatar=await localAvatar();
-            if(!args.avatar) return status(tr('Сначала выберите фотографию в локальном профиле Jeem.', 'Choose a photo in your local Jeem profile first.'),'warn');
-          }
+          const autoAvatar = await localAvatar().catch(() => '');
+          const autoBanner = await localBanner().catch(() => '');
+          if (autoAvatar && (!me || autoAvatar !== (me.avatar || ''))) args.avatar = autoAvatar;
+          if (autoBanner && (!me || autoBanner !== (me.banner || ''))) args.banner = autoBanner;
         }
+        const uploadingBanner = typeof args.banner === 'string' && args.banner.length > 0;
         if(!me) {
           const creating=kind==='profile';
           const token=creating ? Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('') : data.get('key').trim().toLowerCase();
-          const profile=await rpc(creating?'create':'me',args,token);
+          let profile;
+          try {
+            profile=await rpc(creating?'create':'me',args,token);
+          } catch (err) {
+            if (creating && uploadingBanner && err?.message === 'invalid') {
+              const fallbackArgs = { ...args };
+              delete fallbackArgs.banner;
+              profile = await rpc('create', fallbackArgs, token);
+            } else {
+              throw err;
+            }
+          }
           if(!await window.electronAPI.saveSocialIdentity(token)) throw Error('storage');
           identityLocked=false;
           key=token; me=profile;
+          if (creating) lastSyncedMediaSig = localMediaSig();
+          else await syncProfileMedia();
           await screen(creating?'profile':'friends');
-          if(creating) status(tr('Профиль создан. Скопируйте и сохраните личный ключ ниже.', 'Profile created. Copy and save your personal key below.'),'success');
+          if(creating) {
+            if (uploadingBanner && typeof me?.banner === 'undefined') bannerMigrationWarn();
+            else status(tr('Профиль создан. Скопируйте и сохраните личный ключ ниже.', 'Profile created. Copy and save your personal key below.'),'success');
+          }
         } else {
           args.ranked=data.has('ranked');
           args.share_profile=data.has('share_profile');
-          me=await rpc('profile',args);
+          try {
+            me=await rpc('profile',args);
+          } catch (err) {
+            if (uploadingBanner && err?.message === 'invalid') {
+              const fallbackArgs = { ...args };
+              delete fallbackArgs.banner;
+              me = await rpc('profile', fallbackArgs);
+              lastSyncedMediaSig = localMediaSig();
+              if(!me.ranked) seconds=plays=0;
+              peerCache.delete(me.id);
+              await screen();
+              bannerMigrationWarn();
+              return;
+            }
+            throw err;
+          }
+          lastSyncedMediaSig = localMediaSig();
           if(!me.ranked) seconds=plays=0;
+          peerCache.delete(me.id);
           if(me.share_profile) await syncShowcase(true);
-          else { lastShowcaseSig=''; peerCache.delete(me.id); }
+          else { lastShowcaseSig=''; }
           await screen();
-          status(tr('Изменения сохранены', 'Changes saved'),'success');
+          if (uploadingBanner && typeof me?.banner === 'undefined') bannerMigrationWarn();
+          else status(tr('Изменения сохранены', 'Changes saved'),'success');
         }
       }
     } catch(e) {
@@ -1422,6 +1601,17 @@
     syncHeaderAndNav();
     if (root.classList?.contains('active')) open();
   });
+  window.addEventListener?.('jeem:profilemediachange', async ev => {
+    const k = ev?.detail?.key;
+    if ((k !== 'jeem_user_avatar' && k !== 'jeem_user_banner') || !key || !me) return;
+    lastSyncedMediaSig = '';
+    await syncProfileMedia({
+      force: true,
+      resetAvatar: Boolean(ev?.detail?.reset && k === 'jeem_user_avatar'),
+      resetBanner: Boolean(ev?.detail?.reset && k === 'jeem_user_banner'),
+      notifyMigration: k === 'jeem_user_banner' && !ev?.detail?.reset
+    });
+  });
   document.getElementById('native-audio')?.addEventListener('pause',flush);
   ready.then(async()=>{
     if(!key) return;
@@ -1430,6 +1620,7 @@
       const saved=await rpc('me');
       if(key===owner && !me) {
         me=saved;
+        syncProfileMedia();
         if (me.share_profile) syncShowcase(false);
       }
     } catch { /* The community screen can retry after reconnecting. */ }

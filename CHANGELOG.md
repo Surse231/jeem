@@ -1,3 +1,13 @@
+# Jeem 0.7.1
+
+## Community profile banners & automatic profile media sync
+
+- Added custom profile banners across **Community**: opening any friend's or listener's profile now displays their profile banner with safe WebP/JPEG validation and automatic fallback to the Jeem wave header.
+- Removed manual upload checkboxes in **Community → My profile** and onboarding: your local Jeem profile avatar and banner now sync automatically to your cloud profile on startup, when creating a profile, and whenever you update or reset them in your Jeem profile.
+- Updated **My profile** in Community with a full-bleed hero banner preview matching friend profile cards.
+
+---
+
 # Jeem 0.7.0
 
 ## Multi-monitor, floating disc overlay & custom overlay shortcuts

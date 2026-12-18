@@ -368,6 +368,7 @@ create table jeem.people (
   secret bytea unique not null,
   nick text not null,
   avatar text not null default '' check(length(avatar)<=12000 and (avatar='' or avatar ~ '^data:image/jpeg;base64,[a-zA-Z0-9+/=]+$')),
+  banner text not null default '' constraint people_banner_valid check(length(banner)<=65536 and (banner='' or banner ~ '^data:image/(jpeg|webp);base64,[a-zA-Z0-9+/=]+$')),
   ranked boolean not null default false,
   share_profile boolean not null default false,
   showcase jsonb not null default '{}'::jsonb check(jsonb_typeof(showcase)='object' and octet_length(showcase::text)<=12000 and jeem.showcase_node_safe(showcase, null, 0)),
@@ -439,7 +440,7 @@ begin
   if token is null
     or token !~ '^[0-9a-f]{64}$'
     or args is null
-    or octet_length(args::text) > 18000
+    or octet_length(args::text) > 96000
     or strpos(args::text, '\u0000') > 0 then
     raise exception 'invalid';
   end if;
@@ -449,7 +450,7 @@ begin
     cleaned_nick := jeem.clean_nick(args->>'nick');
     issue := jeem.nick_issue(cleaned_nick);
     if issue is not null then raise exception '%', issue; end if;
-    insert into jeem.people(secret,nick,avatar) values(hashed,cleaned_nick,coalesce(args->>'avatar',''));
+    insert into jeem.people(secret,nick,avatar,banner) values(hashed,cleaned_nick,coalesce(args->>'avatar',''),coalesce(args->>'banner',''));
   end if;
 
   select * into me from jeem.people where secret=hashed for no key update;
@@ -464,6 +465,7 @@ begin
     update jeem.people set
       nick=cleaned_nick,
       avatar=coalesce(args->>'avatar',avatar),
+      banner=coalesce(args->>'banner',banner),
       ranked=coalesce((args->>'ranked')::boolean, ranked),
       share_profile=coalesce((args->>'share_profile')::boolean, share_profile),
       showcase=case when coalesce((args->>'share_profile')::boolean, share_profile) then showcase else '{}'::jsonb end,
@@ -473,7 +475,7 @@ begin
 
   if action in ('create','me','profile') then
     return jsonb_build_object(
-      'id',me.id,'code',me.code,'nick',me.nick,'avatar',me.avatar,'ranked',me.ranked,'share_profile',me.share_profile
+      'id',me.id,'code',me.code,'nick',me.nick,'avatar',me.avatar,'banner',me.banner,'ranked',me.ranked,'share_profile',me.share_profile
     );
   elsif action='listen' then
     if not me.ranked then return jsonb_build_object('ranked',false); end if;
@@ -528,7 +530,7 @@ begin
           or (m.seconds = m_sec and m.plays = m_plays and m.person < target.id));
     end if;
     return jsonb_build_object(
-      'id', target.id, 'code', target.code, 'nick', target.nick, 'avatar', target.avatar,
+      'id', target.id, 'code', target.code, 'nick', target.nick, 'avatar', target.avatar, 'banner', target.banner,
       'relation', rel, 'ranked', target.ranked, 'share_profile', target.share_profile,
       'friends_count', friends_cnt,
       'seconds', case when target.ranked or target.id = me.id then target.seconds else null end,
