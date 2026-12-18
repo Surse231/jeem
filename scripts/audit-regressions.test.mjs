@@ -459,3 +459,506 @@ test('UI-01/UI-02/UI-03/UI-04/UI-07 & PERF-05: CSS @layer removed, titlebar z-in
   assert.equal(dictEnv.window.JEEM_RU_DICT['Pop (karaoke)'], 'Всплытие');
   assert.notEqual(dictEnv.window.JEEM_RU_DICT['Pop'], 'Всплытие');
 });
+
+test('Cover-only mini-player overlay removes square card background and border across CSS and Win32 chrome', () => {
+  const stylesCss = readRepoFile('web/src/renderer/styles.css');
+  const shellRs = readRepoFile('src-tauri/src/shell.rs');
+
+  assert.match(
+    stylesCss,
+    /html:has\(body\.mini\.mini-overlay\.mini-overlay-cover\),\s*body\.mini\.mini-overlay\.mini-overlay-cover\s*\{[^}]*background:\s*transparent\s*!important/
+  );
+  assert.match(
+    stylesCss,
+    /body\.mini\.mini-overlay\.mini-overlay-cover\s+\.mini-overlay-disc\s*\{[^}]*background:\s*transparent\s*!important;[^}]*box-shadow:\s*none\s*!important;/
+  );
+  assert.match(
+    stylesCss,
+    /\.overlay-preview-card\.is-cover\s*\{[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/
+  );
+
+  assert.match(shellRs, /fn\s+set_webview_transparent_bg\(/);
+  assert.match(shellRs, /fn\s+apply_dwm_cover_chrome\(/);
+  assert.match(shellRs, /DWMWA_COLOR_NONE/);
+  assert.match(shellRs, /let\s+cover_transparent\s*=\s*on\s*&&\s*overlay_config\(&ctx_clone\)\.0\s*==\s*"cover";/);
+});
+
+test('Avatar crop modal stacks above profile-edit-modal and takes top-modal Escape priority', () => {
+  const idxProfileEdit = indexHtml.indexOf('id="profile-edit-modal"');
+  const idxAvatarCrop = indexHtml.indexOf('id="avatar-crop-modal"');
+  assert.notEqual(idxProfileEdit, -1);
+  assert.notEqual(idxAvatarCrop, -1);
+  assert.ok(idxAvatarCrop > idxProfileEdit, '#avatar-crop-modal must follow #profile-edit-modal in DOM order');
+
+  const cropZMatch = stylesCss.match(/#avatar-crop-modal\s*,\s*#avatar-zoom-modal\s*\{\s*z-index:\s*(\d+)/);
+  assert.ok(cropZMatch && Number(cropZMatch[1]) > 99999 && Number(cropZMatch[1]) < 100025, '#avatar-crop-modal z-index must sit above .modal-backdrop (99999) and below .titlebar (100025)');
+
+  const modalBlock = extractBlock(
+    appJs,
+    '  let modalOrderSeq = 0;',
+    '  const defaultPresets = ['
+  );
+
+  const makeFakeModal = (id, baseZ = 99999) => {
+    const classes = new Set(['modal-backdrop', 'hidden']);
+    return {
+      id,
+      _baseZ: baseZ,
+      _closeTimer: null,
+      style: { zIndex: '' },
+      dataset: {},
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c)
+      }
+    };
+  };
+
+  // Deliberately place child modal BEFORE parent modal in array to verify dynamic z-index + modalOrder stacking
+  const cropModal = makeFakeModal('avatar-crop-modal', 99999);
+  const editModal = makeFakeModal('profile-edit-modal', 99999);
+  const allModals = [cropModal, editModal];
+
+  const timers = [];
+  const env = {
+    Array,
+    Number,
+    String,
+    Math,
+    parseInt,
+    el: {},
+    syncState: { active: false },
+    requestAnimationFrame: (fn) => fn(),
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+    getComputedStyle: (m) => ({ zIndex: String(m.style.zIndex || m._baseZ) }),
+    document: {
+      querySelectorAll: () => allModals.filter((m) => !m.classList.contains('hidden'))
+    }
+  };
+
+  vm.runInNewContext(`${modalBlock}\nthis.api = { openModal, closeModal, getTopOpenModal };`, env);
+  const { openModal, closeModal, getTopOpenModal } = env.api;
+
+  openModal(editModal);
+  assert.equal(getTopOpenModal().id, 'profile-edit-modal');
+
+  openModal(cropModal);
+  assert.equal(Number(cropModal.style.zIndex), 100000, 'Nested modal must automatically elevate z-index above open parent modal');
+  assert.equal(getTopOpenModal().id, 'avatar-crop-modal', 'Top modal must be avatar-crop-modal while stacked over profile-edit-modal');
+
+  closeModal(cropModal);
+  assert.equal(getTopOpenModal().id, 'profile-edit-modal', 'Closing avatar-crop-modal must immediately return top-modal priority to profile-edit-modal');
+  while (timers.length) timers.shift()();
+  assert.equal(cropModal.classList.contains('hidden'), true);
+  assert.equal(cropModal.style.zIndex, '');
+});
+
+test('First-run tools setup retries transient startup failure, keeps manual Reinstall visible in Settings, and supports force reinstall', async () => {
+  const tauriConf = JSON.parse(readRepoFile('src-tauri/tauri.conf.json'));
+  assert.equal(tauriConf.bundle?.externalBin, undefined, 'tauri.conf.json must not bundle frozen externalBin sidecars that skip first-run tools download');
+  assert.match(indexHtml, /id="btn-open-tools-folder"/, 'Settings tools row must expose Open folder button');
+  assert.match(indexHtml, /id="btn-install-tools"/, 'Settings tools row must expose Download/Reinstall button');
+
+  const toolsBlock = extractBlock(
+    appJs,
+    '  let toolsPollInterval = null;',
+    '  const btnCopyDiagnostics ='
+  );
+
+  const makeEl = (id, initHidden = false) => {
+    const classes = new Set(initHidden ? ['hidden'] : []);
+    const listeners = {};
+    return {
+      id,
+      textContent: '',
+      innerHTML: '',
+      className: initHidden ? 'hidden' : '',
+      disabled: false,
+      style: { display: '', setProperty() {} },
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c)
+      },
+      addEventListener: (ev, fn) => { listeners[ev] = fn; },
+      click: () => listeners.click && listeners.click({ target: null })
+    };
+  };
+
+  const dom = {
+    'tools-install-modal': makeEl('tools-install-modal', true),
+    'btn-install-tools': makeEl('btn-install-tools'),
+    'btn-open-tools-folder': makeEl('btn-open-tools-folder'),
+    'tools-status-text': makeEl('tools-status-text'),
+    'tools-icon-ytdlp': makeEl('tools-icon-ytdlp'),
+    'tools-icon-ffmpeg': makeEl('tools-icon-ffmpeg'),
+    'tools-pct-ytdlp': makeEl('tools-pct-ytdlp'),
+    'tools-pct-ffmpeg': makeEl('tools-pct-ffmpeg'),
+    'tools-wavy-ytdlp': makeEl('tools-wavy-ytdlp'),
+    'tools-wavy-ffmpeg': makeEl('tools-wavy-ffmpeg'),
+    'tools-error-msg': makeEl('tools-error-msg'),
+    'btn-confirm-install-tools': makeEl('btn-confirm-install-tools'),
+    'btn-retry-tools': makeEl('btn-retry-tools'),
+    'btn-dismiss-tools-modal': makeEl('btn-dismiss-tools-modal'),
+    'btn-close-tools-modal': makeEl('btn-close-tools-modal')
+  };
+
+  const scheduledTimeouts = [];
+  const fetchCalls = [];
+  let statusCalls = 0;
+  let currentServerStatus = {
+    ytDlp: false,
+    ytdlp: false,
+    ffmpeg: false,
+    ytDlpDisk: false,
+    ffmpegDisk: false,
+    percent: 0,
+    step: '',
+    error: '',
+    progress: { status: '', tool: '', percent: 0, error: '' }
+  };
+  let openedToolsFolder = 0;
+  const toasts = [];
+
+  const env = {
+    Boolean,
+    String,
+    Number,
+    JSON,
+    Error,
+    location: { origin: 'http://127.0.0.1:38472' },
+    state: { serverPort: 38472, toolsReady: false, toolsModalDismissed: false },
+    t: (s) => s,
+    showToast: (msg, kind) => toasts.push({ msg, kind }),
+    openModal: (m) => m.classList.remove('hidden'),
+    closeModal: (m) => m.classList.add('hidden'),
+    setTimeout: (fn) => { scheduledTimeouts.push(fn); return scheduledTimeouts.length; },
+    clearTimeout: () => {},
+    setInterval: () => 101,
+    clearInterval: () => {},
+    window: {
+      addEventListener() {},
+      electronAPI: {
+        openToolsFolder: () => { openedToolsFolder++; }
+      }
+    },
+    document: {
+      getElementById: (id) => dom[id] || null
+    },
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, method: (init && init.method) || 'GET', body: init && init.body });
+      if (url.includes('/api/tools/status')) {
+        statusCalls++;
+        if (statusCalls === 1) throw new Error('cold boot ECONNREFUSED');
+        return { ok: true, json: async () => currentServerStatus };
+      }
+      if (url.includes('/api/tools/install')) {
+        const parsed = init && init.body ? JSON.parse(init.body) : {};
+        currentServerStatus = {
+          ytDlp: false,
+          ytdlp: false,
+          ffmpeg: false,
+          ytDlpDisk: Boolean(parsed.force),
+          ffmpegDisk: Boolean(parsed.force),
+          force: Boolean(parsed.force),
+          percent: 0,
+          step: 'downloading yt-dlp',
+          error: '',
+          progress: { status: 'downloading', tool: 'yt-dlp', percent: 0, error: '', force: Boolean(parsed.force) }
+        };
+        return { ok: true, json: async () => ({ started: true, force: Boolean(parsed.force), status: currentServerStatus }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    }
+  };
+
+  vm.runInNewContext(`${toolsBlock}\nthis.api = { checkToolsStatus, updateToolsUI, startToolsInstall };`, env);
+
+  // 1. Cold startup failure schedules automatic retry instead of silently dropping first-run setup
+  await env.api.checkToolsStatus(true);
+  assert.equal(scheduledTimeouts.length, 1, 'Transient startup failure must schedule a retry');
+  await scheduledTimeouts.shift()();
+  assert.equal(dom['tools-install-modal'].classList.contains('hidden'), false, 'Retry on missing tools must open #tools-install-modal');
+  assert.ok(fetchCalls.some((c) => c.url === '/api/tools/install' && c.method === 'POST'), 'Missing tools on first run must POST /api/tools/install');
+
+  // 2. Once installed, Settings button stays visible as "Reinstall" and triggers force reinstall (?force=1)
+  env.api.updateToolsUI({
+    ytDlp: true,
+    ytdlp: true,
+    ffmpeg: true,
+    ytDlpDisk: true,
+    ffmpegDisk: true,
+    percent: 100,
+    step: '',
+    error: '',
+    progress: { status: 'ready', tool: '', percent: 100, error: '' }
+  });
+  assert.equal(dom['tools-install-modal'].classList.contains('hidden'), true, 'Modal closes once tools are ready');
+  assert.equal(dom['btn-install-tools'].classList.contains('hidden'), false, '#btn-install-tools must remain visible in Settings when installed');
+  assert.equal(dom['btn-install-tools'].textContent, 'Reinstall');
+  assert.equal(dom['tools-status-text'].textContent, 'yt-dlp: installed · ffmpeg: installed');
+
+  dom['btn-open-tools-folder'].click();
+  assert.equal(openedToolsFolder, 1, 'Open folder button must invoke electronAPI.openToolsFolder');
+
+  await dom['btn-install-tools'].click();
+  // Flush async startToolsInstall microtasks
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fetchCalls.some((c) => c.url === '/api/tools/install?force=1' && c.method === 'POST'), 'Clicking Reinstall must POST /api/tools/install?force=1');
+  assert.equal(dom['tools-install-modal'].classList.contains('hidden'), false, 'Modal must stay open during force reinstall even while old binaries exist on disk');
+
+  // Completing manual force reinstall shows success toast
+  env.api.updateToolsUI({
+    ytDlp: true,
+    ytdlp: true,
+    ffmpeg: true,
+    ytDlpDisk: true,
+    ffmpegDisk: true,
+    percent: 100,
+    step: '',
+    error: '',
+    progress: { status: 'ready', tool: '', percent: 100, error: '' }
+  });
+  assert.ok(toasts.some((x) => x.msg === 'yt-dlp and ffmpeg are ready'), 'Manual reinstall completion should notify user');
+});
+
+test('Search playlists shelf uses Main Page scroll mechanics: no CSS smooth-scroll drag lag, accumulated wheel glide, and prev/next header arrows', () => {
+  const searchRowCss = extractBlock(stylesCss, '.search-albums-row {', '.search-albums-row::-webkit-scrollbar');
+  assert.doesNotMatch(searchRowCss, /scroll-behavior:\s*smooth/, '.search-albums-row must not set scroll-behavior: smooth (breaks 1:1 LMB drag & kills inertia)');
+  assert.match(searchRowCss, /scroll-behavior:\s*auto/, '.search-albums-row must use scroll-behavior: auto');
+  assert.match(searchRowCss, /scroll-snap-type:\s*x\s+proximity/, '.search-albums-row must match Main Page proximity snap');
+
+  const spRowCss = extractBlock(stylesCss, '.sp-row {', '.sp-row::-webkit-scrollbar');
+  assert.doesNotMatch(spRowCss, /scroll-behavior:\s*smooth/, '.sp-row must not set scroll-behavior: smooth');
+
+  const rowBlock = extractBlock(
+    appJs,
+    '  function updateRowFade(row) {',
+    '  async function fetchAlbumsForSearch('
+  );
+
+  const rafQueue = [];
+  let nowTs = 100;
+  const env = {
+    window: { addEventListener() {} },
+    document: {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      createElement: (tag) => {
+        const el = {
+          tagName: tag.toUpperCase(),
+          className: '',
+          hidden: false,
+          innerHTML: '',
+          onclick: null,
+          firstElementChild: { disabled: false, dataset: { dir: '-1' }, closest: function () { return this; } },
+          lastElementChild: { disabled: false, dataset: { dir: '1' }, closest: function () { return this; } }
+        };
+        return el;
+      }
+    },
+    localStorage: { getItem: () => null },
+    performance: { now: () => nowTs },
+    requestAnimationFrame: (fn) => {
+      const id = rafQueue.length + 1;
+      rafQueue.push({ id, fn });
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      const idx = rafQueue.findIndex((x) => x.id === id);
+      if (idx !== -1) rafQueue.splice(idx, 1);
+    },
+    Set,
+    Math,
+    Number
+  };
+  vm.runInNewContext(`${rowBlock}\nthis.api = { bindHorizontalWheel, attachSearchShelfArrows, updateRowFade };`, env);
+
+  const classes = new Set();
+  const listeners = new Map();
+  let lastScrollBy = null;
+  const row = {
+    isConnected: true,
+    scrollLeft: 0,
+    clientWidth: 800,
+    scrollWidth: 2256,
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+      toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)),
+      contains: (c) => classes.has(c)
+    },
+    addEventListener: (ev, fn) => listeners.set(ev, fn),
+    scrollBy: (opts) => {
+      lastScrollBy = opts;
+      row.scrollLeft = Math.max(0, Math.min(row.scrollWidth - row.clientWidth, row.scrollLeft + opts.left));
+    }
+  };
+
+  let appendedNav = null;
+  const header = {
+    querySelector: () => appendedNav,
+    appendChild: (n) => { appendedNav = n; }
+  };
+  const section = {
+    querySelector: (sel) => (sel === '.section-sub-header' ? header : null)
+  };
+
+  env.api.attachSearchShelfArrows(section, row);
+  env.api.bindHorizontalWheel(row);
+
+  assert.equal(listeners.has('mousedown'), false, 'bindHorizontalWheel must not attach duplicate mousedown drag listener');
+  assert.equal(listeners.has('mousemove'), false, 'bindHorizontalWheel must not attach duplicate mousemove drag listener');
+  assert.ok(appendedNav, 'Search shelf header must receive prev/next arrow buttons like Main Page');
+
+  const flushRaf = (dt = 16) => {
+    nowTs += dt;
+    const batch = rafQueue.splice(0, rafQueue.length);
+    batch.forEach((item) => item.fn(nowTs));
+  };
+  flushRaf(16);
+  assert.equal(appendedNav.hidden, false);
+  assert.equal(appendedNav.firstElementChild.disabled, true, 'Prev arrow disabled at start');
+  assert.equal(appendedNav.lastElementChild.disabled, false, 'Next arrow enabled when overflowing');
+
+  // Rapid 4-notch wheel spin accumulates full distance (4 * 100 * 2.2 = 880px) without dropping intermediate notches
+  const onWheel = listeners.get('wheel');
+  for (let i = 0; i < 4; i++) {
+    let prevented = false;
+    onWheel({
+      deltaMode: 0,
+      deltaX: 0,
+      deltaY: 100,
+      ctrlKey: false,
+      shiftKey: false,
+      preventDefault: () => { prevented = true; }
+    });
+    assert.equal(prevented, true);
+    flushRaf(20);
+  }
+  for (let f = 0; f < 25 && rafQueue.length > 0; f++) flushRaf(16);
+
+  assert.equal(Math.round(row.scrollLeft), 880, 'Rapid wheel ticks must accumulate full 880px scroll target without smooth-scroll cancellation');
+  assert.equal(classes.has('hw-gliding'), false, 'hw-gliding class is cleared once wheel glide settles');
+  assert.equal(appendedNav.firstElementChild.disabled, false, 'Prev arrow enabled after scrolling right');
+
+  // Clicking Next arrow scrolls by 84% of viewport width smoothly, matching Main Page .hw-arrows
+  appendedNav.onclick({ target: appendedNav.lastElementChild });
+  assert.equal(lastScrollBy.left, 800 * 0.84);
+  assert.equal(lastScrollBy.behavior, 'smooth');
+});
+
+test('Top-right close button closes app by default for new/existing users, delegates early in jeem-shim, and avoids non-English i18n recursion', () => {
+  const shellRs = readRepoFile('src-tauri/src/shell.rs');
+  const serverRs = readRepoFile('src-tauri/src/server.rs');
+  const welcomeHtml = readRepoFile('web/src/renderer/welcome.html');
+  const settingsUiJs = readRepoFile('web/src/renderer/settings-ui.js');
+
+  // 1. Rust tray_on_close must default to false and never hide before first-run-done
+  const trayFn = extractBlock(shellRs, 'pub fn tray_on_close(ctx: &Ctx) -> bool {', '\n#[derive');
+  assert.match(trayFn, /first-run-done/, 'tray_on_close must not intercept close on welcome screen before first-run-done');
+  assert.match(trayFn, /unwrap_or\(false\)/, 'tray_on_close must default to false when trayOnClose is unset');
+  assert.match(serverRs, /"setTrayOnClose"\s*=>\s*\{\s*shell::set\(ctx,\s*"trayOnClose",\s*json!\(arg\(0\)\.as_bool\(\)\.unwrap_or\(false\)\)\)/);
+
+  // 2. Renderer tray-on-close default and Welcome screen non-blocking fonts + Skip persistence
+  assert.doesNotMatch(
+    appJs,
+    /const savedTrayOnClose\s*=[\s\S]{0,140}navigator\.userAgent/,
+    'app.js must not force trayOnClose=true on Windows when jeem_tray_on_close is missing'
+  );
+  assert.doesNotMatch(
+    indexHtml,
+    /class="effect-switch-btn active"[^>]*id="btn-tray-on-close"/,
+    '#btn-tray-on-close must not start with hardcoded active class in HTML'
+  );
+  assert.match(
+    welcomeHtml,
+    /fonts\.googleapis\.com[^>]*media="print"[^>]*onload="this\.media='all'"/,
+    'welcome.html Google Fonts stylesheet must load non-blockingly so window controls are never stalled'
+  );
+  const skipBlock = extractBlock(welcomeHtml, "document.getElementById('skipBtn').addEventListener('click'", '// ---- Window Controls ----');
+  assert.match(skipBlock, /setTrayOnClose/, 'Skipping welcome screen must still sync trayOnClose preference');
+
+  // 3. Titlebar z-index must stay above #boot-skeleton (999999) so close button works during boot/stalls
+  const titlebarZ = stylesCss.match(/\.titlebar\s*\{[\s\S]*?z-index:\s*(\d+)/);
+  assert.ok(titlebarZ && Number(titlebarZ[1]) > 999999, '.titlebar z-index must sit above #boot-skeleton (999999)');
+
+  // 4. jeem-shim early capture click delegation flushes storage and avoids duplicate downstream calls
+  const docListeners = [];
+  const ipcCalls = [];
+  let flushed = 0;
+  const ctx = {
+    URL,
+    Headers,
+    encodeURIComponent,
+    XMLHttpRequest: function () {},
+    location: {
+      href: 'http://127.0.0.1:38472/src/renderer/index.html',
+      origin: 'http://127.0.0.1:38472',
+      protocol: 'http:',
+      port: '38472',
+      pathname: '/src/renderer/index.html',
+      search: '',
+      hash: ''
+    },
+    history: { state: null, replaceState() {} },
+    document: {
+      hidden: false,
+      documentElement: { style: {} },
+      addEventListener(type, fn, capture) {
+        docListeners.push({ type, fn, capture: Boolean(capture) });
+      }
+    },
+    getComputedStyle: () => ({ getPropertyValue: () => '' })
+  };
+  ctx.window = ctx;
+  ctx.window.__JEEM__ = { token: 'tok123' };
+  ctx.window.__jeemFlushStorageSync = () => { flushed++; };
+  ctx.window.fetch = async (input) => {
+    ipcCalls.push(String(input));
+    return { json: async () => ({ result: null }) };
+  };
+  ctx.window.addEventListener = () => {};
+
+  vm.runInNewContext(shimJs, ctx);
+
+  const clickCap = docListeners.find((l) => l.type === 'click' && l.capture);
+  assert.ok(clickCap, 'jeem-shim must attach a capture-phase click handler for window controls');
+
+  const closeBtn = { id: 'btn-close' };
+  const svgLineTarget = {
+    nodeType: 1,
+    closest: (sel) => (sel.includes('#btn-close') ? closeBtn : null)
+  };
+  const clickEvt = { target: svgLineTarget };
+  clickCap.fn(clickEvt);
+
+  assert.equal(flushed, 1, 'Clicking #btn-close must flush pending storage synchronously before closing');
+  assert.equal(clickEvt.__jeemWinCtrlHandled, true, 'Event must be marked handled to prevent duplicate close/maximize IPC');
+  assert.ok(ipcCalls.some((u) => u.endsWith('/__ipc/closeWindow')), 'jeem-shim must send closeWindow IPC');
+
+  // 5. settings-ui.js refreshSettingsI18n must not infinitely recurse with applyI18n on non-English locales
+  const refreshBlock = extractBlock(settingsUiJs, '  let refreshingSettingsI18n = false;', '  function initSettingsUI()');
+  let applyCalls = 0;
+  let langListener = null;
+  const i18nEnv = {
+    localStorage: { getItem: (k) => (k === 'jeem_ui_lang' ? 'ru' : null) },
+    registerSettingsTranslations() {},
+    window: {
+      __jeemI18n: { walk() {}, sync() {} },
+      addEventListener: (_ev, fn) => { langListener = fn; },
+      applyI18n: () => {
+        applyCalls++;
+        if (applyCalls > 5) throw new RangeError('Infinite applyI18n recursion');
+        if (langListener) langListener();
+      }
+    }
+  };
+  vm.runInNewContext(`${refreshBlock}\nwindow.addEventListener('jeem:langchange', () => refreshSettingsI18n({}, true));\nthis.refresh = refreshSettingsI18n;`, i18nEnv);
+  i18nEnv.refresh({}, false);
+  assert.equal(applyCalls, 1, 'Initial refreshSettingsI18n must invoke applyI18n at most once without recursion');
+  i18nEnv.window.applyI18n();
+  assert.equal(applyCalls, 2, 'Subsequent applyI18n -> jeem:langchange must not re-invoke applyI18n');
+});

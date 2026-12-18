@@ -6,7 +6,7 @@
   <title>Welcome to Jeem</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <style>
     :root {
       --bg: #0d0d10;
@@ -156,7 +156,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 14px 0 18px;
+      padding: 0 0 0 18px;
       -webkit-app-region: drag;
     }
 
@@ -181,6 +181,7 @@
     .win-controls {
       display: flex;
       align-items: center;
+      align-self: stretch;
       gap: 6px;
       -webkit-app-region: no-drag;
     }
@@ -223,6 +224,13 @@
     .win-icon:hover {
       background: var(--soft-hover);
       color: var(--ink);
+    }
+
+    .win-icon.close {
+      width: 46px;
+      height: 100%;
+      border-radius: 0;
+      margin-left: 2px;
     }
 
     .win-icon.close:hover {
@@ -1541,12 +1549,16 @@
         if (finished) return;
         finished = true;
         const curLang = document.documentElement.lang || bridge.get('jeem_ui_lang', 'en') || 'en';
+        const trayStr = setupState.toggles.jeem_tray_on_close ? 'true' : 'false';
         bridge.set('jeem_ui_lang', curLang);
+        bridge.set('jeem_tray_on_close', trayStr);
         bridge.set('jeem_welcome_done', '1');
         flushWelcomeStorage({
           jeem_ui_lang: curLang,
+          jeem_tray_on_close: trayStr,
           jeem_welcome_done: '1'
         });
+        bridge.setTrayOnClose(setupState.toggles.jeem_tray_on_close);
         if (setupState.discord !== initialDiscord) {
           bridge.discordSetEnabled(initialDiscord);
         }
@@ -1558,10 +1570,12 @@
       const winControls = document.getElementById('winControls');
       winControls.classList.toggle('no-api', !(api && api.closeWindow));
       if (api && api.platform === 'darwin') winControls.style.display = 'none';
-      document.getElementById('winMinBtn').addEventListener('click', () => {
+      document.getElementById('winMinBtn').addEventListener('click', (e) => {
+        if (e && e.__jeemWinCtrlHandled) return;
         try { if (api && typeof api.minimizeWindow === 'function') api.minimizeWindow(); } catch {}
       });
-      document.getElementById('winCloseBtn').addEventListener('click', () => {
+      document.getElementById('winCloseBtn').addEventListener('click', (e) => {
+        if (e && e.__jeemWinCtrlHandled) return;
         try { if (api && typeof api.closeWindow === 'function') api.closeWindow(); } catch {}
       });
 

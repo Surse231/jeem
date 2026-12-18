@@ -235,6 +235,14 @@
     },
     getZoomFactor: () => zoom,
     clearWebFrameCache: () => call('trimWebviewMemory'),
+    minimizeWindow: () => call('minimizeWindow'),
+    maximizeWindow: () => call('maximizeWindow'),
+    closeWindow: () => {
+      try {
+        if (typeof window.__jeemFlushStorageSync === 'function') window.__jeemFlushStorageSync();
+      } catch (_) {}
+      return call('closeWindow');
+    },
     onWindowVisibility: (cb) => {
       if (typeof cb !== 'function') return () => {};
       visibilityCallbacks.push(cb);
@@ -304,6 +312,19 @@
   window.addEventListener('dragstart', (e) => {
     if (e.target && e.target.closest && e.target.closest('img, a') && !e.target.closest('[draggable="true"]')) e.preventDefault();
   });
+
+  // Bind top-right window controls immediately in <head> so Minimize / Maximize / Close
+  // always work even during boot skeleton, slow external assets, or renderer startup errors.
+  document.addEventListener('click', (e) => {
+    const t = e.target && e.target.nodeType === 1 ? e.target : (e.target && e.target.parentElement);
+    if (!t || typeof t.closest !== 'function') return;
+    const btn = t.closest('#btn-close, #winCloseBtn, #btn-minimize, #winMinBtn, #btn-maximize');
+    if (!btn) return;
+    e.__jeemWinCtrlHandled = true;
+    if (btn.id === 'btn-close' || btn.id === 'winCloseBtn') own.closeWindow();
+    else if (btn.id === 'btn-minimize' || btn.id === 'winMinBtn') own.minimizeWindow();
+    else if (btn.id === 'btn-maximize') own.maximizeWindow();
+  }, true);
 
   // Frameless window: elements marked `-webkit-app-region: drag` move the window (respecting interactive/no-drag descendants).
   const NO_DRAG_SEL = 'button, a, input, select, textarea, [role="button"], [role="slider"], [contenteditable="true"]';

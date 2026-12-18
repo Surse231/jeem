@@ -12,6 +12,9 @@
   const PEER_CACHE_MS = 60_000;
   const SHOWCASE_INTERVAL_MS = 5 * 60_000;
   const POLL_INTERVAL_MS = 60_000;
+  const GH_RELEASES_API = 'https://api.github.com/repos/Surse231/jeem/releases?per_page=100';
+  const GH_CACHE_MS = 5 * 60_000;
+  const ADMIN_PAGE_SIZE = 250;
   const ALLOWED_TRACK_PLATFORMS = new Set(['ytmusic', 'youtube', 'soundcloud']);
   const ALLOWED_TRACK_HOSTS = new Set([
     'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be',
@@ -23,6 +26,8 @@
   let seconds = 0, plays = 0, sendingStats = false, lastSync = 0;
   let lastShowcaseSync = 0, lastShowcaseSig = '', syncingShowcase = false;
   let pollTimer = 0, pollInFlight = false, lastPollAt = 0;
+  let ghCache = { at: 0, data: null };
+  let adminState = { summary: null, users: [], gh: null, filter: 'all', search: '', releasesOpen: false };
   const peerCache = new Map();
 
   const esc = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -303,11 +308,14 @@
     key: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>',
     eye: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
     lock: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+    chart: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>',
+    download: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
     sparkles: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>'
   };
 
   const hasCode = p => typeof p?.code === 'number' || (typeof p?.code === 'string' && /^[0-9]+$/.test(p.code));
   const userCode = p => hasCode(p) ? String(p.code) : String(p?.id || '').slice(0, 8);
+  const isOwner = () => hasCode(me) && Number(me.code) === 0;
   const button = (action, label, id='', cls='') => `<button type="button" data-action="${action}" data-id="${esc(id)}" class="${cls}">${esc(label)}</button>`;
   const avatar = (p, cls='') => `<span class="sc-avatar ${cls}">${(typeof p.avatar === 'string' && p.avatar.length <= 65536 && avatarPattern.test(p.avatar)) ? `<img alt="" src="${p.avatar}">` : esc((Array.from(p.nick || '?')[0] || '?').toUpperCase())}</span>`;
   const publicCode = (compact=false) => `<button type="button" class="sc-code ${compact?'sc-code-compact':''}" data-action="copy-code" title="${tr('Скопировать код для друзей', 'Copy friend code')}">
@@ -348,6 +356,7 @@
   const errorText = e => nickErrorText(e.message) || ({
     unknown_key: tr('Ключ не найден. Проверьте его и попробуйте ещё раз.', 'Key not found. Check it and try again.'),
     not_found: tr('Пользователь не найден.', 'User not found.'),
+    forbidden: tr('Доступно только владельцу Jeem (#0).', 'Available only to the Jeem owner (#0).'),
     slow_down: tr('Подождите пару секунд и повторите.', 'Please wait a couple of seconds and try again.'),
     storage: tr('Не удалось сохранить вход на устройстве.', 'Could not save sign-in on this device.'),
     avatar_invalid: tr('Не удалось обработать изображение аватара. Выберите другой файл.', 'Could not process avatar image. Choose another file.'),
@@ -548,6 +557,9 @@
       ['top', tr('Топ слушателей', 'Top listeners'), icons.top, 0],
       ['profile', tr('Мой профиль', 'My profile'), icons.profile, 0]
     ];
+    if (isOwner()) {
+      tabs.push(['admin', tr('Обзор Jeem', 'Jeem Overview'), icons.chart, 0]);
+    }
     nav.innerHTML = tabs.map(([id, label, icon, badge]) =>
       `<button type="button" data-action="tab" data-id="${id}" class="sc-tab ${!viewingPeer && id===tab?'selected':''}">
         ${icon}<span>${esc(label)}</span>${badge > 0 ? `<em class="sc-tab-badge">${badge}</em>` : ''}
@@ -776,10 +788,220 @@
     }
   }
 
+  function fmtShortDate(raw) {
+    if (!raw) return '';
+    const ts = Date.parse(raw);
+    if (!Number.isFinite(ts)) return '';
+    const diffMs = Date.now() - ts;
+    if (diffMs >= 0 && diffMs < 60_000) return tr('только что', 'just now');
+    if (diffMs >= 0 && diffMs < 3600_000) {
+      const mins = Math.max(1, Math.floor(diffMs / 60_000));
+      return isRu() ? `${mins} мин назад` : `${mins}m ago`;
+    }
+    if (diffMs >= 0 && diffMs < 24 * 3600_000) {
+      const hrs = Math.max(1, Math.floor(diffMs / 3600_000));
+      return isRu() ? `${hrs} ч назад` : `${hrs}h ago`;
+    }
+    try {
+      return new Date(ts).toLocaleDateString(isRu() ? 'ru-RU' : 'en-US', { day: 'numeric', month: 'short' });
+    } catch {
+      return String(raw).slice(0, 10);
+    }
+  }
+
+  async function fetchReleaseStats(force = false) {
+    if (!force && ghCache.data && Date.now() - ghCache.at < GH_CACHE_MS) {
+      return ghCache.data;
+    }
+    try {
+      const res = await fetch(GH_RELEASES_API, {
+        method: 'GET',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        headers: { Accept: 'application/vnd.github+json' },
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!res?.ok) return ghCache.data;
+      const raw = await res.json();
+      if (!Array.isArray(raw)) return ghCache.data;
+      let totalDownloads = 0;
+      let totalChecks = 0;
+      const releases = [];
+      for (const rel of raw) {
+        if (!rel || rel.draft) continue;
+        const tag = String(rel.tag_name || '').trim();
+        const publishedAt = String(rel.published_at || '');
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        let downloads = 0;
+        let checks = 0;
+        for (const a of assets) {
+          const assetName = String(a?.name || '').trim();
+          const cnt = safeInt(a?.download_count);
+          if (/^latest\.json$/i.test(assetName)) checks += cnt;
+          else if (/\.(exe|msi|dmg|appimage|deb|rpm)$/i.test(assetName)) downloads += cnt;
+        }
+        totalDownloads += downloads;
+        totalChecks += checks;
+        releases.push({ tag, publishedAt, downloads, checks });
+      }
+      const latest = releases[0] || null;
+      const data = {
+        totalDownloads,
+        totalChecks,
+        releasesCount: releases.length,
+        latestTag: latest?.tag || '',
+        latestDownloads: latest ? latest.downloads : 0,
+        latestChecks: latest ? latest.checks : 0,
+        releases
+      };
+      ghCache = { at: Date.now(), data };
+      return data;
+    } catch {
+      return ghCache.data;
+    }
+  }
+
+  function filterAdminUsers() {
+    const f = adminState.filter;
+    const q = String(adminState.search || '').trim().toLowerCase();
+    const qClean = q.replace(/^#\s*/, '');
+    return adminState.users.filter(p => {
+      if (f === 'ranked' && !p.ranked) return false;
+      if (f === 'unranked' && p.ranked) return false;
+      if (!q) return true;
+      const c = userCode(p).toLowerCase();
+      if (q.startsWith('#')) return c === qClean || c.startsWith(qClean);
+      return c === qClean || String(p.nick || '').toLowerCase().includes(q);
+    });
+  }
+
+  function renderAdminUsersListHtml() {
+    const list = filterAdminUsers();
+    if (!list.length) {
+      return empty(
+        adminState.search
+          ? tr('Ни один аккаунт не совпал с фильтром.', 'No accounts matched this filter.')
+          : tr('В этой категории пока нет аккаунтов.', 'No accounts in this category yet.'),
+        icons.friends
+      );
+    }
+    const summary = adminState.summary || {};
+    const totalExpected = safeInt(summary.total);
+    const showMore = !adminState.search && adminState.filter === 'all' && adminState.users.length < totalExpected;
+    return `<div class="sc-list sc-admin-list">${list.map(p => {
+      const secNum = safeInt(p.seconds);
+      const playsNum = safeInt(p.plays);
+      const friendsCnt = safeInt(p.friends_count);
+      const seenLabel = fmtShortDate(p.checkpoint);
+      const playsLabel = isRu() ? `${playsNum} просл.` : `${playsNum} ${playsNum === 1 ? 'play' : 'plays'}`;
+      return `<div class="sc-row sc-admin-row ${p.id===me?.id?'sc-self':''}">
+        <button type="button" class="sc-user-trigger" data-action="peer" data-id="${esc(p.id)}" title="${tr('Открыть профиль', 'Open profile')}">
+          ${avatar(p)}
+          <div class="sc-name">
+            <div class="sc-name-line">
+              <strong>${esc(p.nick)}</strong>
+              ${p.id===me?.id ? `<span class="sc-badge-self">${tr('Вы', 'You')}</span>` : ''}
+              <span class="sc-status-pill ${p.ranked ? 'is-ranked' : ''}">${p.ranked ? tr('В рейтинге', 'Ranked') : tr('Вне рейтинга', 'Unranked')}</span>
+              ${p.share_profile ? `<span class="sc-status-pill is-ranked">${tr('Витрина', 'Showcase')}</span>` : ''}
+            </div>
+            <div class="sc-admin-subline">
+              <small class="sc-tag">#${esc(userCode(p))}</small>
+              ${friendsCnt > 0 ? `<span>·</span><small>${isRu() ? `друзей: ${friendsCnt}` : `friends: ${friendsCnt}`}</small>` : ''}
+              ${seenLabel ? `<span>·</span><small>${isRu() ? `акт.: ${seenLabel}` : `seen: ${seenLabel}`}</small>` : ''}
+            </div>
+          </div>
+        </button>
+        ${(secNum > 0 || playsNum > 0) ? `<div class="sc-stats">
+          <strong>${esc(fmtTime(secNum))}</strong>
+          <small>${esc(playsLabel)}</small>
+        </div>` : ''}
+        <div class="sc-actions">${relationActions(p)}</div>
+      </div>`;
+    }).join('')}</div>${showMore ? `<div class="sc-admin-more">${button('admin-more', tr('Загрузить ещё', 'Load more'), '', 'sc-secondary')}</div>` : ''}`;
+  }
+
+  function renderAdminDashboard() {
+    const s = adminState.summary || { total: 0, ranked: 0, unranked: 0, shared: 0, active_7d: 0, total_seconds: 0, total_plays: 0 };
+    const gh = adminState.gh;
+    const dlMain = gh ? String(safeInt(gh.totalDownloads)) : '—';
+    const dlSub = gh
+      ? (gh.latestTag
+        ? (isRu() ? `${gh.latestTag}: ${safeInt(gh.latestDownloads)} скач. · релизов: ${safeInt(gh.releasesCount)}` : `${gh.latestTag}: ${safeInt(gh.latestDownloads)} dl · releases: ${safeInt(gh.releasesCount)}`)
+        : (isRu() ? `релизов: ${safeInt(gh.releasesCount)}` : `releases: ${safeInt(gh.releasesCount)}`))
+      : tr('GitHub недоступен', 'GitHub unavailable');
+
+    const maxRelDl = gh?.releases?.length ? Math.max(1, ...gh.releases.map(r => safeInt(r.downloads))) : 1;
+    const releasesHtml = gh?.releases?.length ? `<section class="sc-peer-card sc-admin-releases">
+      <div class="sc-peer-card-head">
+        <h3>${tr('Скачивания установщика по версиям (GitHub)', 'Installer downloads by version (GitHub)')}</h3>
+        <button type="button" class="sc-ghost sc-release-toggle" data-action="admin-releases">${icons.download}<span>${adminState.releasesOpen ? tr('Скрыть версии', 'Hide versions') : tr(`Показать все (${gh.releases.length})`, `Show all (${gh.releases.length})`)}</span></button>
+      </div>
+      ${adminState.releasesOpen ? `<div class="sc-release-list">${gh.releases.map(r => {
+        const dl = safeInt(r.downloads);
+        const chk = safeInt(r.checks);
+        const pct = Math.min(100, Math.max(dl > 0 ? 5 : 0, Math.round((dl / maxRelDl) * 100)));
+        const dateStr = fmtShortDate(r.publishedAt);
+        return `<div class="sc-release-row">
+          <div class="sc-release-tag">
+            <strong>${esc(r.tag || '—')}</strong>
+            ${dateStr ? `<small>${esc(dateStr)}</small>` : ''}
+          </div>
+          <span class="sc-artist-bar sc-release-bar"><i style="width:${pct}%"></i></span>
+          <div class="sc-release-nums">
+            <strong>${isRu() ? `${dl} скач.` : `${dl} dl`}</strong>
+            <small>${isRu() ? `обновл.: ${chk}` : `checks: ${chk}`}</small>
+          </div>
+        </div>`;
+      }).join('')}</div>` : ''}
+    </section>` : '';
+
+    return `<div class="sc-admin-view">
+      <div class="sc-peer-stats sc-admin-stats">
+        <div class="sc-metric">
+          <span class="sc-metric-label">${tr('Скачиваний Jeem (.exe)', 'Jeem downloads (.exe)')}</span>
+          <strong>${esc(dlMain)}</strong>
+          <small>${esc(dlSub)}</small>
+        </div>
+        <div class="sc-metric">
+          <span class="sc-metric-label">${tr('Всего аккаунтов Jeem', 'Total Jeem accounts')}</span>
+          <strong>${safeInt(s.total)}</strong>
+          <small>${esc(isRu() ? `активны за 7 дн.: ${safeInt(s.active_7d)}` : `active 7d: ${safeInt(s.active_7d)}`)}</small>
+        </div>
+        <div class="sc-metric">
+          <span class="sc-metric-label">${tr('Вне рейтинга', 'Hidden from leaderboard')}</span>
+          <strong>${safeInt(s.unranked)}</strong>
+          <small>${esc(isRu() ? `в рейтинге: ${safeInt(s.ranked)} · витрин: ${safeInt(s.shared)}` : `ranked: ${safeInt(s.ranked)} · showcases: ${safeInt(s.shared)}`)}</small>
+        </div>
+        <div class="sc-metric">
+          <span class="sc-metric-label">${tr('Наслушано в рейтинге', 'Ranked listening time')}</span>
+          <strong>${esc(fmtTime(safeInt(s.total_seconds)))}</strong>
+          <small>${esc(isRu() ? `прослушиваний: ${safeInt(s.total_plays)}` : `plays: ${safeInt(s.total_plays)}`)}</small>
+        </div>
+      </div>
+
+      ${releasesHtml}
+
+      <section class="sc-section">
+        <div class="sc-toolbar sc-admin-controls">
+          <div class="sc-segmented" role="group" aria-label="${tr('Фильтр аккаунтов', 'Account filter')}">
+            ${button('admin-filter', `${tr('Все', 'All')} (${safeInt(s.total)})`, 'all', adminState.filter==='all'?'selected':'')}
+            ${button('admin-filter', `${tr('Вне рейтинга', 'Unranked')} (${safeInt(s.unranked)})`, 'unranked', adminState.filter==='unranked'?'selected':'')}
+            ${button('admin-filter', `${tr('В рейтинге', 'Ranked')} (${safeInt(s.ranked)})`, 'ranked', adminState.filter==='ranked'?'selected':'')}
+          </div>
+          <div class="sc-search-bar sc-admin-search">
+            <span class="sc-search-icon">${icons.search}</span>
+            <input type="search" data-admin-search value="${esc(adminState.search)}" placeholder="${tr('Быстрый фильтр по нику или #коду…', 'Quick filter by nickname or #code…')}" aria-label="${tr('Фильтр аккаунтов', 'Filter accounts')}" autocomplete="off">
+          </div>
+        </div>
+        <div data-admin-list>${renderAdminUsersListHtml()}</div>
+      </section>
+    </div>`;
+  }
+
   async function screen(next=tab, query='') {
     viewingPeer = null;
     peerData = null;
-    tab = next === 'chat' ? 'friends' : next;
+    tab = next === 'chat' ? 'friends' : (next === 'admin' && !isOwner() ? 'friends' : next);
     const stamp = ++generation;
     status('');
     syncHeaderAndNav();
@@ -787,7 +1009,27 @@
     syncShowcase(false);
     content.innerHTML=loadingView();
     try {
-      if (tab==='top') {
+      if (tab === 'admin') {
+        const [adminRes, gh] = await Promise.all([
+          rpc('admin', { limit: ADMIN_PAGE_SIZE, offset: 0 }).catch(err => ({ __err: err })),
+          fetchReleaseStats(false)
+        ]);
+        if (stamp !== generation) return;
+        adminState.gh = gh;
+        if (adminRes?.__err) {
+          if (adminRes.__err.message === 'invalid') {
+            adminState.summary = { total: 0, ranked: 0, unranked: 0, shared: 0, active_7d: 0, total_seconds: 0, total_plays: 0 };
+            adminState.users = [];
+            content.innerHTML = renderAdminDashboard();
+            status(tr('Выполните обновлённую SQL-миграцию в Supabase (scripts/jeem-social-migration-nick-filter.sql), чтобы загрузить список всех аккаунтов.', 'Run the updated Supabase SQL migration (scripts/jeem-social-migration-nick-filter.sql) to load all accounts.'), 'warn');
+            return;
+          }
+          throw adminRes.__err;
+        }
+        adminState.summary = adminRes?.summary || null;
+        adminState.users = Array.isArray(adminRes?.users) ? adminRes.users : [];
+        content.innerHTML = renderAdminDashboard();
+      } else if (tab==='top') {
         const list = await rpc('top',{period});
         if (stamp!==generation) return;
         content.innerHTML=`<div class="sc-toolbar">
@@ -828,7 +1070,7 @@
         };
         content.innerHTML=`<form class="sc-search-bar" data-form="find">
             <span class="sc-search-icon">${icons.search}</span>
-            <input name="query" value="${esc(query)}" placeholder="${tr('Найти друзей по нику или коду (#0, #1…)', 'Find friends by nickname or code (#0, #1…)')}" aria-label="${tr('Поиск друзей', 'Find friends')}" minlength="1" maxlength="36" required>
+            <input name="query" value="${esc(query)}" placeholder="${tr('Найти друзей по нику или коду', 'Find friends by nickname or code')}" aria-label="${tr('Поиск друзей', 'Find friends')}" minlength="1" maxlength="36" required>
             ${query ? button('back', tr('Сбросить', 'Reset'), '', 'sc-ghost') : ''}
             <button type="submit" class="sc-primary">${tr('Найти', 'Search')}</button>
           </form>` + (query
@@ -963,6 +1205,7 @@
     try {
       if(action==='refresh') {
         peerCache.clear();
+        ghCache = { at: 0, data: null };
         if(key) me=await rpc('me');
         if (me?.share_profile) await syncShowcase(true);
         await open();
@@ -971,6 +1214,28 @@
       else if(action==='peer-back') { await screen(peerReturnTab || 'friends'); }
       else if(action==='tab' || action==='back') { await screen(id||tab); }
       else if(action==='period') { period=id; await screen(); }
+      else if(action==='admin-filter') {
+        adminState.filter = id || 'all';
+        if (tab === 'admin') content.innerHTML = renderAdminDashboard();
+      }
+      else if(action==='admin-releases') {
+        adminState.releasesOpen = !adminState.releasesOpen;
+        if (tab === 'admin') content.innerHTML = renderAdminDashboard();
+      }
+      else if(action==='admin-more') {
+        const more = await rpc('admin', { limit: ADMIN_PAGE_SIZE, offset: adminState.users.length });
+        if (more?.summary) adminState.summary = more.summary;
+        if (Array.isArray(more?.users) && more.users.length) {
+          const seen = new Set(adminState.users.map(u => u.id));
+          for (const u of more.users) {
+            if (!seen.has(u.id)) {
+              seen.add(u.id);
+              adminState.users.push(u);
+            }
+          }
+        }
+        if (tab === 'admin') content.innerHTML = renderAdminDashboard();
+      }
       else if(action==='copy-code') {
         const feedback=btn.querySelector('.sc-code-feedback');
         clearTimeout(btn.feedbackTimer);
@@ -1025,6 +1290,7 @@
         if(!await window.electronAPI.saveSocialIdentity(null)) throw Error('storage');
         stopPoll();
         key=''; me=null; contacts=[]; viewingPeer=null; peerData=null; peerCache.clear(); seconds=plays=0;
+        adminState = { summary: null, users: [], gh: null, filter: 'all', search: '', releasesOpen: false };
         await screen('friends');
       } else if(['invite','accept','remove'].includes(action)) {
         clearTimeout(btn._armTimer);
@@ -1032,7 +1298,7 @@
         await rpc(action,{peer:id});
         peerCache.delete(id);
         if (viewingPeer === id) await openPeer(id, true);
-        else if (!viewingPeer && tab === 'friends') await screen('friends');
+        else if (!viewingPeer && (tab === 'friends' || tab === 'admin')) await screen(tab);
       }
     } catch(e) { status(errorText(e),'error'); }
     finally { if (!keepDisabled) btn.disabled=false; }
@@ -1040,19 +1306,27 @@
 
   root.addEventListener('input', event => {
     const input = event.target;
+    if (input?.matches?.('[data-admin-search]')) {
+      adminState.search = input.value;
+      const listBox = root.querySelector?.('[data-admin-list]');
+      if (listBox) listBox.innerHTML = renderAdminUsersListHtml();
+      return;
+    }
     if (!input?.matches?.('form[data-form="profile"] input[name="nick"]')) return;
     const form = input.closest('form');
     const val = input.value;
-    if (!cleanNick(val)) { setNickFieldError(form, ''); return; }
+    const cleaned = cleanNick(val);
+    if (!cleaned || (me && cleaned === me.nick)) { setNickFieldError(form, ''); return; }
     const issue = checkNick(val);
-    setNickFieldError(form, issue === 'nick_length' && Array.from(cleanNick(val)).length < 2 ? '' : issue);
+    setNickFieldError(form, issue === 'nick_length' && Array.from(cleaned).length < 2 ? '' : issue);
   });
 
   root.addEventListener('focusout', event => {
     const input = event.target;
     if (!input?.matches?.('form[data-form="profile"] input[name="nick"]')) return;
     const form = input.closest('form');
-    if (!cleanNick(input.value)) { setNickFieldError(form, ''); return; }
+    const cleaned = cleanNick(input.value);
+    if (!cleaned || (me && cleaned === me.nick)) { setNickFieldError(form, ''); return; }
     setNickFieldError(form, checkNick(input.value));
   });
 
@@ -1066,7 +1340,7 @@
       if(kind==='find') {
         const rawQ=data.get('query').trim().replace(/^#\s+/,'#');
         if(!/^#?[0-9]+$/.test(rawQ) && Array.from(rawQ.replace(/^#/,'')).length<2) {
-          status(tr('Введите минимум 2 символа ника или номер кода (например, #0).', 'Enter at least 2 nickname characters or a code (e.g. #0).'),'warn');
+          status(tr('Введите минимум 2 символа ника или код для добавления.', 'Enter at least 2 nickname characters or a friend code.'),'warn');
           return;
         }
         await screen('friends',rawQ);
@@ -1076,7 +1350,7 @@
           const nickInput=form.querySelector('input[name="nick"]');
           args.nick=cleanNick(data.get('nick'));
           if(nickInput) nickInput.value=args.nick;
-          const issue=checkNick(args.nick);
+          const issue=(me && args.nick === me.nick) ? null : checkNick(args.nick);
           setNickFieldError(form,issue);
           if(issue) {
             nickInput?.focus?.();

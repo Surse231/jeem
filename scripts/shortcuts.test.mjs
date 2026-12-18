@@ -48,13 +48,14 @@ function fixture(initialStorage = {}) {
     waveDislikeCurrent: () => calls.push('dislike'),
     openTvKaraoke: () => calls.push('karaoke'),
     toggleMiniWindow: () => calls.push('miniPlayer'),
+    toggleMiniOverlay: () => calls.push('playerOverlay'),
     handleSyncLineClick: () => calls.push('sync'),
   };
   win.toggleShuffle = () => calls.push('shuffle');
   win.toggleRepeat = () => calls.push('repeat');
 
   const api = vm.runInNewContext(
-    snippet + '\n({ defaultShortcuts, appShortcuts, loadAppShortcuts, saveAppShortcuts, bindingFromEvent, formatKeyCode, formatBindingParts, shortcutMatches, runKeyboardShortcut, bindingsEqual })',
+    snippet + '\n({ defaultShortcuts, defaultGlobalShortcuts, APP_SHORTCUT_ITEMS, GLOBAL_SHORTCUT_ITEMS, appShortcuts, loadAppShortcuts, saveAppShortcuts, bindingFromEvent, formatKeyCode, formatBindingParts, shortcutMatches, runKeyboardShortcut, bindingsEqual })',
     ctx
   );
   return { api, storage, calls, win, ctx };
@@ -120,6 +121,57 @@ test('bindingFromEvent and formatBindingParts handle modifiers and arbitrary key
   assert.equal(api.formatKeyCode('F12'), 'F12');
 });
 
+test('Player overlay shortcut is registered in both in-app and global bind editor lists', () => {
+  const { api, calls } = fixture();
+
+  // In-app bind editor item & default KeyO
+  assert.ok(
+    api.APP_SHORTCUT_ITEMS.some(i => i.id === 'playerOverlay' && i.label === 'Player overlay'),
+    'APP_SHORTCUT_ITEMS must contain playerOverlay'
+  );
+  assert.deepEqual({ ...api.defaultShortcuts.playerOverlay }, {
+    code: 'KeyO',
+    ctrl: false,
+    shift: false,
+    alt: false,
+    meta: false,
+  });
+  assert.equal(
+    api.runKeyboardShortcut({ code: 'KeyO', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }),
+    true
+  );
+  assert.deepEqual(calls, ['playerOverlay']);
+
+  // Custom override & unbind for in-app playerOverlay
+  const custom = fixture({
+    jeem_keyboard_shortcuts: JSON.stringify({
+      playerOverlay: { code: 'F10', ctrl: false, shift: true, alt: false, meta: false },
+    }),
+  });
+  assert.equal(
+    custom.api.runKeyboardShortcut({ code: 'KeyO', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }),
+    false
+  );
+  assert.equal(
+    custom.api.runKeyboardShortcut({ code: 'F10', ctrlKey: false, shiftKey: true, altKey: false, metaKey: false }),
+    true
+  );
+  assert.deepEqual(custom.calls, ['playerOverlay']);
+
+  // Global bind editor item & default Ctrl+Alt+J (alwaysActive)
+  const globalOverlay = api.GLOBAL_SHORTCUT_ITEMS.find(i => i.id === 'overlay');
+  assert.ok(globalOverlay, 'GLOBAL_SHORTCUT_ITEMS must contain overlay');
+  assert.equal(globalOverlay.label, 'Player overlay');
+  assert.equal(globalOverlay.alwaysActive, true);
+  assert.deepEqual({ ...api.defaultGlobalShortcuts.overlay }, {
+    code: 'KeyJ',
+    ctrl: true,
+    shift: false,
+    alt: true,
+    meta: false,
+  });
+});
+
 test('Markup, settings wiring, modal guard, and RU i18n are present', () => {
   assert.match(html, /id="shortcuts-modal"/);
   assert.match(html, /id="shortcuts-tabs"/);
@@ -127,8 +179,11 @@ test('Markup, settings wiring, modal guard, and RU i18n are present', () => {
   assert.match(html, /id="btn-reset-shortcuts"/);
   assert.match(html, /id="setting-keyboard-shortcuts"/);
   assert.match(html, /id="btn-edit-global-shortcuts"/);
+  assert.match(html, /id="btn-edit-overlay-shortcut"/);
+  assert.match(html, /id="overlay-preview-kbd"/);
   assert.match(settingsUi, /byId\('setting-keyboard-shortcuts'\)/);
   assert.match(uiEnhancements, /__jeemRecordingShortcut/);
   assert.match(i18nRu4, /"Press any key\.\.\.":/);
   assert.match(i18nRu4, /"Global \(background\)":/);
+  assert.match(i18nRu4, /"Player overlay":/);
 });

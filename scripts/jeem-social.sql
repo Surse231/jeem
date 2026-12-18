@@ -2,7 +2,7 @@
 create schema jeem;
 revoke all on schema jeem from public, anon, authenticated;
 
-create sequence jeem.people_code_seq as bigint minvalue 1 start with 1;
+create sequence jeem.people_code_seq as bigint minvalue 0 start with 0;
 revoke all on sequence jeem.people_code_seq from public, anon, authenticated;
 
 create function jeem.clean_nick(raw text) returns text
@@ -377,6 +377,7 @@ create table jeem.people (
   last_send timestamptz, last_invite timestamptz,
   constraint people_nick_valid check(
     nick = ('User #' || code::text)
+    or (nick = jeem.clean_nick(nick) and nick ~ '^[[:alnum:]А-Яа-яЁёІіЇїЄєҐґЎў\u00c0-\u024f\u0400-\u052f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]$')
     or (nick = jeem.clean_nick(nick) and jeem.nick_issue(nick) is null)
   )
 );
@@ -456,8 +457,10 @@ begin
 
   if action='profile' then
     cleaned_nick := jeem.clean_nick(coalesce(args->>'nick', me.nick));
-    issue := jeem.nick_issue(cleaned_nick);
-    if issue is not null then raise exception '%', issue; end if;
+    if cleaned_nick is distinct from me.nick then
+      issue := jeem.nick_issue(cleaned_nick);
+      if issue is not null then raise exception '%', issue; end if;
+    end if;
     update jeem.people set
       nick=cleaned_nick,
       avatar=coalesce(args->>'avatar',avatar),
@@ -578,7 +581,7 @@ begin
         select p.id,p.code,p.nick,p.avatar,case when l.accepted then 'friend' when l.sender=me.id then 'sent'
           when l.recipient=me.id then 'incoming' else 'other' end relation
         from jeem.people p left join jeem.links l on (l.sender=p.id and l.recipient=me.id) or (l.recipient=p.id and l.sender=me.id)
-        where p.id<>me.id and (strpos(lower(p.nick),lower(q))>0 or strpos(lower(p.nick),q_clean)>0 or starts_with(p.id::text,q_clean))
+        where p.id<>me.id and (strpos(lower(p.nick),lower(q))>0 or strpos(lower(p.nick),q_clean)>0)
         order by p.nick, p.code
         limit 20
       ) v;
@@ -597,6 +600,66 @@ begin
     peer := (args->>'peer')::uuid;
     if peer is null then raise exception 'invalid'; end if;
     delete from jeem.links where (sender=me.id and recipient=peer) or (sender=peer and recipient=me.id);
+  elsif action='admin' then
+    if me.code is distinct from 0 then raise exception 'forbidden'; end if;
+    return jsonb_build_object(
+      'summary', (
+        select jsonb_build_object(
+          'total', count(*),
+          'ranked', count(*) filter (where p.ranked),
+          'unranked', count(*) filter (where not p.ranked),
+          'shared', count(*) filter (where p.share_profile),
+          'active_7d', count(*) filter (where p.checkpoint > now() - interval '7 days'),
+          'total_seconds', coalesce(sum(p.seconds) filter (where p.ranked), 0),
+          'total_plays', coalesce(sum(p.plays) filter (where p.ranked), 0)
+        )
+        from jeem.people p
+      ),
+      'users', coalesce((
+        select jsonb_agg(v order by v.code asc)
+        from (
+          select
+            p.id,
+            p.code,
+            p.nick,
+            p.avatar,
+            p.ranked,
+            p.share_profile,
+            p.seconds,
+            p.plays,
+            p.checkpoint,
+            coalesce(fc.cnt, 0) as friends_count,
+            case
+              when p.id = me.id then 'self'
+              when l.accepted then 'friend'
+              when l.sender = me.id then 'sent'
+              when l.recipient = me.id then 'incoming'
+              else 'other'
+            end as relation
+          from jeem.people p
+          left join jeem.links l
+            on (l.sender = p.id and l.recipient = me.id)
+            or (l.recipient = p.id and l.sender = me.id)
+          left join (
+            select u.person, count(*)::bigint as cnt
+            from (
+              select sender as person from jeem.links where accepted
+              union all
+              select recipient as person from jeem.links where accepted
+            ) u
+            group by u.person
+          ) fc on fc.person = p.id
+          where (
+            coalesce(args->>'filter', 'all') = 'all'
+            or (args->>'filter' = 'ranked' and p.ranked)
+            or (args->>'filter' = 'unranked' and not p.ranked)
+          )
+          order by p.code asc
+          limit least(500, greatest(1, coalesce((args->>'limit')::integer, 250)))
+          offset greatest(0, coalesce((args->>'offset')::integer, 0))
+        ) v
+      ), '[]'::jsonb)
+    );
   else raise exception 'invalid'; end if;
   return coalesce(result,'[]'::jsonb);
 end $$;

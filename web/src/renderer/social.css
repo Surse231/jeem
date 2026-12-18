@@ -1575,6 +1575,115 @@ body:is([data-theme=light],.theme-light,.light,.light-theme) #view-social .sc-ra
   font-size: 13px;
 }
 
+/* Owner overview (#0) */
+#view-social .sc-admin-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  animation: scFadeIn 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+#view-social .sc-admin-controls {
+  margin-bottom: 14px;
+}
+
+#view-social .sc-admin-search {
+  flex: 1 1 230px;
+  margin-bottom: 0;
+  padding: 3px 10px 3px 12px;
+  border-radius: calc(var(--sc-radius-sm) + 4px);
+}
+
+#view-social .sc-admin-search input {
+  height: 34px;
+  font-size: 13.5px;
+}
+
+#view-social .sc-admin-row.sc-self {
+  background: var(--sc-tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 26%, transparent);
+}
+
+#view-social .sc-admin-row .sc-name-line {
+  flex-wrap: wrap;
+}
+
+#view-social .sc-admin-subline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+#view-social .sc-admin-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+#view-social .sc-release-toggle {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+}
+
+#view-social .sc-release-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+#view-social .sc-release-row {
+  display: grid;
+  grid-template-columns: minmax(96px, auto) 1fr minmax(92px, auto);
+  align-items: center;
+  gap: 12px;
+  padding: 7px 10px;
+  border-radius: var(--sc-radius-sm);
+  background: var(--sc-surface-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+#view-social .sc-release-tag {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+#view-social .sc-release-tag strong {
+  font-family: ui-monospace, 'Cascadia Code', 'Consolas', monospace;
+  font-size: 13px;
+  color: var(--ui-text);
+}
+
+#view-social .sc-release-tag small {
+  font-size: 11.5px;
+  color: var(--ui-muted);
+}
+
+#view-social .sc-release-nums {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  white-space: nowrap;
+}
+
+#view-social .sc-release-nums strong {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ui-text);
+}
+
+#view-social .sc-release-nums small {
+  font-size: 11.5px;
+  color: var(--ui-muted);
+}
+
 /* Focus visibility */
 #view-social :focus-visible {
   outline: 2px solid var(--ui-accent);

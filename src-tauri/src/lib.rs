@@ -32,12 +32,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub type SearchCacheEntry = (Instant, Vec<Value>);
 pub type StreamCacheEntry = (Instant, String);
-pub type MiniSavedState = (PhysicalPosition<i32>, PhysicalSize<u32>, bool);
-pub type WindowGeom = (PhysicalPosition<i32>, PhysicalSize<u32>);
 
 static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -60,17 +58,19 @@ pub struct Ctx {
     pub cache_index: Mutex<HashMap<String, Value>>,
     pub caching: Mutex<HashSet<String>>,
     pub settings: Mutex<Value>,
-    pub mini: Mutex<Option<MiniSavedState>>,
+    pub last_normal: Mutex<Option<shell::NormalWindowSnap>>,
+    pub mini: Mutex<Option<shell::NormalWindowSnap>>,
     pub mini_pinned: AtomicBool,
     pub mini_overlay: AtomicBool,
     pub overlay_from_full: AtomicBool,
     pub mini_lyrics: AtomicBool,
-    pub overlay_restore: Mutex<Option<WindowGeom>>,
+    pub overlay_restore: Mutex<Option<shell::MiniWindowSnap>>,
     pub mini_transitioning: AtomicBool,
     pub mini_mode_lock: Mutex<()>,
     pub media_keys_active: AtomicBool,
     pub registered_global_shortcuts: Mutex<Vec<tauri_plugin_global_shortcut::Shortcut>>,
     pub global_shortcuts_suspended: AtomicBool,
+    pub overlay_tray_item: Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>,
     pub window_hidden: AtomicBool,
     pub webview_suspended: AtomicBool,
     pub playback_active: AtomicBool,
@@ -213,6 +213,11 @@ pub fn run() {
                     }
                 }
             }
+            tauri::WindowEvent::Moved(_) => {
+                if let Some(ctx) = window.app_handle().try_state::<Arc<Ctx>>() {
+                    shell::track_normal_window(&ctx, window);
+                }
+            }
             tauri::WindowEvent::Resized(_) => {
                 if let Some(ctx) = window.app_handle().try_state::<Arc<Ctx>>() {
                     let minimized = window.is_minimized().unwrap_or(false);
@@ -224,7 +229,13 @@ pub fn run() {
                             shell::on_window_visibility_changed(&ctx, true);
                         }
                         shell::enforce_window_mode(&ctx, window);
+                        shell::track_normal_window(&ctx, window);
                     }
+                }
+            }
+            tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(ctx) = window.app_handle().try_state::<Arc<Ctx>>() {
+                    shell::on_scale_factor_changed(&ctx, window);
                 }
             }
             tauri::WindowEvent::Focused(false) => {
@@ -275,6 +286,7 @@ pub fn run() {
                 cache_index: Mutex::new(cache::load_index(&data_dir.join("cache"))),
                 caching: Mutex::new(HashSet::new()),
                 settings: Mutex::new(initial_settings),
+                last_normal: Mutex::new(None),
                 mini: Mutex::new(None),
                 mini_pinned: AtomicBool::new(false),
                 mini_overlay: AtomicBool::new(false),
@@ -286,6 +298,7 @@ pub fn run() {
                 media_keys_active: AtomicBool::new(false),
                 registered_global_shortcuts: Mutex::new(Vec::new()),
                 global_shortcuts_suspended: AtomicBool::new(false),
+                overlay_tray_item: Mutex::new(None),
                 window_hidden: AtomicBool::new(false),
                 webview_suspended: AtomicBool::new(false),
                 playback_active: AtomicBool::new(false),
@@ -326,7 +339,6 @@ pub fn run() {
             shell::restore_window(&ctx, &window);
             shell::setup_tray(app)?;
             shell::sync_global_shortcuts(&ctx);
-            shell::register_overlay_shortcut(&ctx);
             updater::spawn_loop(ctx.clone());
             tools::spawn_ytdlp_updater(ctx.clone());
             Ok(())

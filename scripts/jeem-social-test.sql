@@ -13,7 +13,7 @@ begin
  d:=replace(gen_random_uuid()::text,'-','')||right(a,32);
  pa:=public.jeem_social(a,'create','{"nick":"  Test   A  "}');
  if pa->>'nick' is distinct from 'Test A' then raise exception 'nick_normalize_failed'; end if;
- if (pa->>'code')::bigint < 1 then raise exception 'code_seq_failed'; end if;
+ if (pa->>'code')::bigint < 0 then raise exception 'code_seq_failed'; end if;
  pb:=public.jeem_social(b,'create','{"nick":"Глеб Ланской"}');
  if (pb->>'code')::bigint <> (pa->>'code')::bigint + 1 then raise exception 'code_increment_failed'; end if;
  pc:=public.jeem_social(c,'create','{"nick":"Max 455"}');
@@ -101,6 +101,10 @@ begin
  perform public.jeem_social(c,'find','{"query":"Test"}');
  perform public.jeem_social(a,'listen','{"seconds":1000,"plays":1000}');
  perform public.jeem_social(c,'top','{"period":"month"}');
+ begin
+   perform public.jeem_social(b,'admin','{}');
+   raise exception 'accepted_non_owner_admin';
+ exception when others then if sqlerrm<>'forbidden' then raise; end if; end;
  if has_table_privilege('anon','jeem.people','SELECT') then raise exception 'direct read'; end if;
 end $$;
 select 'passed' as social_tests;

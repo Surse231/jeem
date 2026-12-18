@@ -136,21 +136,28 @@
     return item.querySelector('input[type="checkbox"], button.toggle-switch, .toggle-switch, button[role="switch"], .m3-switch, .adv-toggle, .switch-btn, button[id^="btn-"], button[id^="toggle-"]');
   }
 
-  function refreshSettingsI18n(scope) {
-    registerSettingsTranslations();
-    const curLang = localStorage.getItem('jeem_ui_lang') || 'en';
-    if (curLang === 'en') return;
-    if (typeof window.applyI18n === 'function') {
-      try { window.applyI18n(curLang); } catch (_) {}
-    }
-    if (window.__jeemI18n) {
-      try {
-        if (scope && typeof window.__jeemI18n.walk === 'function' && curLang === 'ru') {
-          window.__jeemI18n.walk(scope);
-        } else if (typeof window.__jeemI18n.sync === 'function') {
-          window.__jeemI18n.sync();
-        }
-      } catch (_) {}
+  let refreshingSettingsI18n = false;
+  function refreshSettingsI18n(scope, fromLangEvent) {
+    if (refreshingSettingsI18n) return;
+    refreshingSettingsI18n = true;
+    try {
+      registerSettingsTranslations();
+      const curLang = localStorage.getItem('jeem_ui_lang') || 'en';
+      if (curLang === 'en') return;
+      if (!fromLangEvent && typeof window.applyI18n === 'function') {
+        try { window.applyI18n(curLang); } catch (_) {}
+      }
+      if (window.__jeemI18n) {
+        try {
+          if (scope && typeof window.__jeemI18n.walk === 'function' && curLang === 'ru') {
+            window.__jeemI18n.walk(scope);
+          } else if (typeof window.__jeemI18n.sync === 'function') {
+            window.__jeemI18n.sync();
+          }
+        } catch (_) {}
+      }
+    } finally {
+      refreshingSettingsI18n = false;
     }
   }
 
@@ -677,8 +684,8 @@
     showCategory(initialCat);
 
     // Apply Russian/localized translations to all newly built headers, sub-tabs, and disclosures.
-    refreshSettingsI18n(view);
-    window.addEventListener('jeem:langchange', () => refreshSettingsI18n(view));
+    refreshSettingsI18n(view, false);
+    window.addEventListener('jeem:langchange', () => refreshSettingsI18n(view, true));
   }
 
   let resetInProgress = false;

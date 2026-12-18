@@ -232,6 +232,7 @@ function flushNowSync() {
   dirtySync = false;
   try { window.electronAPI.storageSaveSync(diskMap); } catch (_) {}
 }
+window.__jeemFlushStorageSync = flushNowSync;
 window.addEventListener('pagehide', flushNowSync);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && flushTimer) {
@@ -905,9 +906,39 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }, { passive: true });
 
+  let modalOrderSeq = 0;
+  function getTopOpenModal() {
+    const openModals = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)'))
+      .filter((m) => !m._closeTimer);
+    if (!openModals.length) return null;
+    openModals.sort((a, b) => {
+      const za = parseInt(getComputedStyle(a).zIndex, 10) || 0;
+      const zb = parseInt(getComputedStyle(b).zIndex, 10) || 0;
+      if (za !== zb) return za - zb;
+      const oa = Number(a.dataset && a.dataset.modalOrder) || 0;
+      const ob = Number(b.dataset && b.dataset.modalOrder) || 0;
+      return oa - ob;
+    });
+    return openModals[openModals.length - 1];
+  }
+
   function openModal(elModal) {
     if (!elModal) return;
     if (elModal._closeTimer) { clearTimeout(elModal._closeTimer); elModal._closeTimer = null; }
+    elModal.style.zIndex = '';
+    const otherOpen = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)'))
+      .filter((m) => m !== elModal && !m._closeTimer);
+    if (otherOpen.length > 0) {
+      const maxZ = otherOpen.reduce((acc, m) => {
+        const z = parseInt(getComputedStyle(m).zIndex, 10);
+        return Number.isFinite(z) && z > acc ? z : acc;
+      }, 99999);
+      const ownZ = parseInt(getComputedStyle(elModal).zIndex, 10) || 99999;
+      if (ownZ <= maxZ) {
+        elModal.style.zIndex = String(Math.min(100022, maxZ + 1));
+      }
+    }
+    if (elModal.dataset) elModal.dataset.modalOrder = String(++modalOrderSeq);
     elModal.classList.remove('hidden');
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
@@ -934,6 +965,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     elModal._closeTimer = setTimeout(() => {
       elModal._closeTimer = null;
       elModal.classList.add('hidden');
+      elModal.style.zIndex = '';
+      if (elModal.dataset) delete elModal.dataset.modalOrder;
     }, 200);
   }
 
@@ -3240,9 +3273,34 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!animationFrameId && typeof startVisualizers === 'function') {
       startVisualizers();
     }
+    if (typeof m3cSyncDpr === 'function') {
+      m3cSyncDpr();
+    }
   }
   window.addEventListener('resize', resizeCanvases);
   setTimeout(resizeCanvases, 100);
+
+  // Re-scale backing canvases crisply whenever the window moves across monitors with different DPI.
+  (function watchMonitorDpr() {
+    if (typeof window.matchMedia !== 'function') return;
+    let dprMql = null;
+    const onDprChange = () => {
+      bind();
+      resizeCanvases();
+      try { window.dispatchEvent(new Event('resize')); } catch (_) {}
+    };
+    function bind() {
+      if (dprMql) {
+        try { dprMql.removeEventListener('change', onDprChange); } catch (_) {}
+      }
+      const curDpr = window.devicePixelRatio || 1;
+      dprMql = window.matchMedia(`(resolution: ${curDpr}dppx)`);
+      if (dprMql && typeof dprMql.addEventListener === 'function') {
+        dprMql.addEventListener('change', onDprChange);
+      }
+    }
+    bind();
+  })();
 
   let smoothAmplitude = 0;
   let smoothPhase = 0;
@@ -11856,11 +11914,72 @@ document.addEventListener('DOMContentLoaded', async () => {
         highlightPlayingRow();
         const albumTracksCol = document.querySelector('#view-album .album-tracks-col');
         if (albumTracksCol) {
+          if (albumTracksCol._wheelForwardRaf) {
+            cancelAnimationFrame(albumTracksCol._wheelForwardRaf);
+            albumTracksCol._wheelForwardRaf = 0;
+          }
           albumTracksCol.scrollTop = 0;
           updateFade(albumTracksCol);
           if (!albumTracksCol._fadeBound) {
             albumTracksCol._fadeBound = true;
             albumTracksCol.addEventListener('scroll', () => updateFade(albumTracksCol), { passive: true });
+          }
+          if (albumView && !albumView._wheelForwardBound) {
+            albumView._wheelForwardBound = true;
+            albumView.addEventListener('wheel', (e) => {
+              if (e.ctrlKey || !albumView.classList.contains('active')) return;
+              const col = albumView.querySelector('.album-tracks-col');
+              if (!col || col.contains(e.target)) return;
+              const maxTop = col.scrollHeight - col.clientHeight;
+              if (maxTop <= 1) return;
+              const unit = e.deltaMode === 1 ? 40 : (e.deltaMode === 2 ? Math.max(180, col.clientHeight * 0.85) : 1);
+              const dy = (e.deltaY || 0) * unit;
+              if (!dy) return;
+              const base = col._wheelForwardRaf ? col._wheelForwardTarget : col.scrollTop;
+              if ((dy < 0 && col.scrollTop <= 0.5 && base <= 0.5) || (dy > 0 && col.scrollTop >= maxTop - 0.5 && base >= maxTop - 0.5)) return;
+              e.preventDefault();
+              const reduced = document.documentElement.classList.contains('force-reduced-motion')
+                || document.body.classList.contains('perf')
+                || localStorage.getItem('jeem_adv_reduce_motion') === 'true';
+              if (reduced) {
+                col.scrollTop = Math.max(0, Math.min(maxTop, col.scrollTop + dy));
+                updateFade(col);
+                return;
+              }
+              col._wheelForwardTarget = Math.max(0, Math.min(maxTop, base + dy));
+              if (!col._wheelForwardRaf) {
+                col._wheelForwardTs = performance.now();
+                const tick = (now) => {
+                  if (!col.isConnected || !albumView.classList.contains('active')) {
+                    col._wheelForwardRaf = 0;
+                    return;
+                  }
+                  const max = Math.max(0, col.scrollHeight - col.clientHeight);
+                  const target = Math.max(0, Math.min(max, col._wheelForwardTarget));
+                  const diff = target - col.scrollTop;
+                  if (Math.abs(diff) < 0.75) {
+                    col.scrollTop = target;
+                    updateFade(col);
+                    col._wheelForwardRaf = 0;
+                    return;
+                  }
+                  const dt = Math.min(48, Math.max(4, now - (col._wheelForwardTs || now - 16)));
+                  col._wheelForwardTs = now;
+                  const alpha = 1 - Math.pow(0.001, dt / 135);
+                  const prev = col.scrollTop;
+                  col.scrollTop += diff * alpha;
+                  updateFade(col);
+                  if (Math.abs(col.scrollTop - prev) < 0.05 && Math.abs(diff) > 1) {
+                    col.scrollTop = target;
+                    updateFade(col);
+                    col._wheelForwardRaf = 0;
+                    return;
+                  }
+                  col._wheelForwardRaf = requestAnimationFrame(tick);
+                };
+                col._wheelForwardRaf = requestAnimationFrame(tick);
+              }
+            }, { passive: false });
           }
         }
       }
@@ -11888,59 +12007,145 @@ document.addEventListener('DOMContentLoaded', async () => {
   const fadeRows = new Set();
   window.addEventListener('resize', () => {
     for (const row of fadeRows) {
-      if (row.isConnected) updateRowFade(row);
-      else fadeRows.delete(row);
+      if (row.isConnected) {
+        updateRowFade(row);
+        if (typeof row._sync === 'function') row._sync();
+      } else {
+        fadeRows.delete(row);
+      }
     }
   }, { passive: true });
+
+  function isShelfMotionReduced() {
+    if (document.documentElement?.classList?.contains('force-reduced-motion')) return true;
+    if (document.body?.classList?.contains('perf')) return true;
+    return localStorage.getItem('jeem_adv_reduce_motion') === 'true';
+  }
+
+  function stopRowWheelGlide(row) {
+    if (!row) return;
+    if (row._wheelRaf) {
+      cancelAnimationFrame(row._wheelRaf);
+      row._wheelRaf = 0;
+    }
+    row._wheelLastTs = 0;
+    row.classList?.remove('hw-gliding');
+  }
+
+  function attachSearchShelfArrows(section, row) {
+    const header = section && section.querySelector('.section-sub-header');
+    if (!header || !row) return;
+    let nav = header.querySelector('.search-row-arrows');
+    if (!nav) {
+      nav = document.createElement('span');
+      nav.className = 'search-row-arrows';
+      nav.innerHTML = `<button type="button" class="search-row-arrow" data-dir="-1" title="Previous" aria-label="Previous"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button><button type="button" class="search-row-arrow" data-dir="1" title="Next" aria-label="Next"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>`;
+      header.appendChild(nav);
+    }
+    const prevBtn = nav.firstElementChild;
+    const nextBtn = nav.lastElementChild;
+    const sync = () => {
+      const maxScroll = row.scrollWidth - row.clientWidth;
+      nav.hidden = maxScroll <= 1;
+      if (prevBtn) prevBtn.disabled = row.scrollLeft <= 1;
+      if (nextBtn) nextBtn.disabled = row.scrollLeft >= maxScroll - 1;
+    };
+    nav.onclick = (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('button[data-dir]') : null;
+      if (!btn || btn.disabled) return;
+      const dir = Number(btn.dataset.dir) || 1;
+      stopRowWheelGlide(row);
+      row.scrollBy({
+        left: dir * row.clientWidth * 0.84,
+        behavior: isShelfMotionReduced() ? 'instant' : 'smooth'
+      });
+    };
+    row._sync = sync;
+    requestAnimationFrame(sync);
+  }
 
   function bindHorizontalWheel(row) {
     if (!row || row._wheelBound) return;
     row._wheelBound = true;
+    row._stopWheelGlide = () => stopRowWheelGlide(row);
+
     row.addEventListener('wheel', (e) => {
-      if (row.scrollWidth <= row.clientWidth) return;
-      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      if ((delta < 0 && row.scrollLeft > 0) || (delta > 0 && row.scrollLeft < row.scrollWidth - row.clientWidth - 1)) {
-        e.preventDefault();
-        row.scrollBy({ left: delta, behavior: 'smooth' });
+      if (e.ctrlKey) return;
+      const maxScroll = row.scrollWidth - row.clientWidth;
+      if (maxScroll <= 1) return;
+
+      const unit = e.deltaMode === 1 ? 40 : (e.deltaMode === 2 ? Math.max(180, row.clientWidth * 0.84) : 1);
+      const dx = (e.deltaX || 0) * unit;
+      const dy = (e.deltaY || 0) * unit;
+
+      // Let native Chromium compositor handle fine horizontal touchpad gestures directly
+      if (!e.shiftKey && e.deltaMode === 0 && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) < 80) {
+        stopRowWheelGlide(row);
+        return;
+      }
+
+      const raw = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+      if (!raw) return;
+      const step = Math.abs(raw) >= 40 ? raw * 2.2 : raw * 1.4;
+      const base = row._wheelRaf ? row._wheelTarget : row.scrollLeft;
+
+      if ((step < 0 && row.scrollLeft <= 0.5 && base <= 0.5) || (step > 0 && row.scrollLeft >= maxScroll - 0.5 && base >= maxScroll - 0.5)) {
+        return;
+      }
+
+      e.preventDefault();
+      if (isShelfMotionReduced()) {
+        stopRowWheelGlide(row);
+        row.scrollLeft = Math.max(0, Math.min(maxScroll, row.scrollLeft + step));
+        updateRowFade(row);
+        if (typeof row._sync === 'function') row._sync();
+        return;
+      }
+
+      row._wheelTarget = Math.max(0, Math.min(maxScroll, base + step));
+      row.classList.add('hw-gliding');
+      if (!row._wheelRaf) {
+        row._wheelLastTs = performance.now();
+        const tick = (now) => {
+          if (!row.isConnected) {
+            stopRowWheelGlide(row);
+            return;
+          }
+          const max = Math.max(0, row.scrollWidth - row.clientWidth);
+          const target = Math.max(0, Math.min(max, row._wheelTarget));
+          const cur = row.scrollLeft;
+          const diff = target - cur;
+          if (Math.abs(diff) < 0.75) {
+            row.scrollLeft = target;
+            updateRowFade(row);
+            if (typeof row._sync === 'function') row._sync();
+            stopRowWheelGlide(row);
+            return;
+          }
+          const dt = Math.min(48, Math.max(4, now - (row._wheelLastTs || now - 16)));
+          row._wheelLastTs = now;
+          const alpha = 1 - Math.pow(0.001, dt / 140);
+          const prev = row.scrollLeft;
+          row.scrollLeft = cur + diff * alpha;
+          updateRowFade(row);
+          if (typeof row._sync === 'function') row._sync();
+          if (Math.abs(row.scrollLeft - prev) < 0.05 && Math.abs(diff) > 1) {
+            row.scrollLeft = target;
+            updateRowFade(row);
+            if (typeof row._sync === 'function') row._sync();
+            stopRowWheelGlide(row);
+            return;
+          }
+          row._wheelRaf = requestAnimationFrame(tick);
+        };
+        row._wheelRaf = requestAnimationFrame(tick);
       }
     }, { passive: false });
 
-    let isDown = false;
-    let startX = 0;
-    let scrollStart = 0;
-    let dragged = false;
-
-    const onMouseUp = () => {
-      window.removeEventListener('mouseup', onMouseUp);
-      isDown = false;
-      setTimeout(() => { dragged = false; }, 40);
-    };
-    row.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      isDown = true;
-      dragged = false;
-      startX = e.pageX - row.offsetLeft;
-      scrollStart = row.scrollLeft;
-      window.addEventListener('mouseup', onMouseUp);
-    });
-    row.addEventListener('mousemove', (e) => {
-      if (!isDown) return;
-      const x = e.pageX - row.offsetLeft;
-      const walk = (x - startX) * 1.5;
-      if (Math.abs(walk) > 10) {
-        dragged = true;
-        row.scrollLeft = scrollStart - walk;
-      }
-    });
-    row.addEventListener('click', (e) => {
-      if (dragged) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        dragged = false;
-      }
-    }, true);
-
-    row.addEventListener('scroll', () => updateRowFade(row), { passive: true });
+    row.addEventListener('scroll', () => {
+      updateRowFade(row);
+      if (typeof row._sync === 'function') row._sync();
+    }, { passive: true });
     for (const r of fadeRows) if (!r.isConnected) fadeRows.delete(r);
     fadeRows.add(row);
     updateRowFade(row);
@@ -11992,10 +12197,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         </div>
       `;
 
+      const section = container.querySelector('.search-albums-section');
       const row = container.querySelector('.search-albums-row');
       if (row) {
+        attachSearchShelfArrows(section, row);
         bindHorizontalWheel(row);
-        requestAnimationFrame(() => updateRowFade(row));
+        requestAnimationFrame(() => {
+          updateRowFade(row);
+          if (typeof row._sync === 'function') row._sync();
+        });
       }
 
       const cards = container.querySelectorAll('.search-album-card');
@@ -12063,10 +12273,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         </div>
       `;
 
+      const section = container.querySelector('.search-playlists-section');
       const row = container.querySelector('.search-playlists-row');
       if (row) {
+        attachSearchShelfArrows(section, row);
         bindHorizontalWheel(row);
-        requestAnimationFrame(() => updateRowFade(row));
+        requestAnimationFrame(() => {
+          updateRowFade(row);
+          if (typeof row._sync === 'function') row._sync();
+        });
       }
 
       const cards = container.querySelectorAll('.search-playlist-card');
@@ -18044,12 +18259,13 @@ function updateNavIndicator(animate) {
   }
 
   if (window.electronAPI) {
-    if (el.btnMinimize) el.btnMinimize.addEventListener('click', () => window.electronAPI.minimizeWindow());
-    if (el.btnMaximize) el.btnMaximize.addEventListener('click', () => window.electronAPI.maximizeWindow());
-    if (el.btnClose) el.btnClose.addEventListener('click', () => window.electronAPI.closeWindow());
+    if (el.btnMinimize) el.btnMinimize.addEventListener('click', (e) => { if (!e || !e.__jeemWinCtrlHandled) window.electronAPI.minimizeWindow(); });
+    if (el.btnMaximize) el.btnMaximize.addEventListener('click', (e) => { if (!e || !e.__jeemWinCtrlHandled) window.electronAPI.maximizeWindow(); });
+    if (el.btnClose) el.btnClose.addEventListener('click', (e) => { if (!e || !e.__jeemWinCtrlHandled) window.electronAPI.closeWindow(); });
   }
 
   const more = document.getElementById('ui-more');
+  if (more)
   more.onclick = e => {
     const commands = ['btn-playbar-more','btn-playbar-share','btn-toggle-lyrics-panel'];
     const items = commands.map(id => document.getElementById(id)).filter(btn => btn && btn.style.display !== 'none')
@@ -21556,16 +21772,26 @@ function bindCoverHoldZoom(wrapEl) {
     const heroOn = localStorage.getItem('jeem_m3_hero_covers') === '1';
     return (barOn || heroOn) && !document.body.classList.contains('perf');
   }
+  function m3cSyncDpr(redraw = true) {
+    if (!m3c.canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const targetPx = Math.max(1, Math.round(CANVAS_PX * dpr));
+    if (m3c.canvas.width !== targetPx || m3c.canvas.height !== targetPx || !m3c.ctx) {
+      m3c.canvas.width = targetPx;
+      m3c.canvas.height = targetPx;
+      m3c.ctx = m3c.canvas.getContext('2d');
+      if (m3c.ctx) {
+        m3c.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        m3c.ctx.imageSmoothingEnabled = true;
+        m3c.ctx.imageSmoothingQuality = 'high';
+      }
+      if (redraw && m3c.imgReady) m3cDraw(performance.now());
+    }
+  }
   function m3cInit() {
     m3c.canvas = document.getElementById('m3c-canvas');
     if (!m3c.canvas) return;
-    const dpr = window.devicePixelRatio || 1;
-    m3c.canvas.width = CANVAS_PX * dpr;
-    m3c.canvas.height = CANVAS_PX * dpr;
-    m3c.ctx = m3c.canvas.getContext('2d');
-    m3c.ctx.scale(dpr, dpr);
-    m3c.ctx.imageSmoothingEnabled = true;
-    m3c.ctx.imageSmoothingQuality = 'high';
+    m3cSyncDpr(false);
     m3c.img.onload = () => { m3c.imgReady = true; m3cDraw(performance.now()); };
     if (el.playbarArtwork && el.playbarArtwork.src) {
       m3cSetImage(el.playbarArtwork.src);
@@ -21970,9 +22196,10 @@ function bindCoverHoldZoom(wrapEl) {
 
   const btnTrayOnClose = document.getElementById('btn-tray-on-close');
   const storedTrayOnClose = localStorage.getItem('jeem_tray_on_close');
-  const savedTrayOnClose = storedTrayOnClose !== null
-    ? storedTrayOnClose === 'true'
-    : /Windows|Mac/.test(navigator.userAgent);
+  const savedTrayOnClose = storedTrayOnClose === 'true';
+  if (storedTrayOnClose === null) {
+    localStorage.setItem('jeem_tray_on_close', 'false');
+  }
   if (btnTrayOnClose) {
     btnTrayOnClose.classList.toggle('active', savedTrayOnClose);
     btnTrayOnClose.addEventListener('click', () => {
@@ -23112,6 +23339,7 @@ function bindCoverHoldZoom(wrapEl) {
         }
       }
       else if (action === 'dislike') waveDislikeCurrent();
+      else if (action === 'overlay') { if (typeof toggleMiniOverlay === 'function') toggleMiniOverlay(); }
       else if (action === 'seek-forward' && el.nativeAudio) {
         const dur = getReliableTrackDuration();
         const cur = Number.isFinite(el.nativeAudio.currentTime) ? el.nativeAudio.currentTime : 0;
@@ -23345,7 +23573,8 @@ function bindCoverHoldZoom(wrapEl) {
     if (prevArtist) prevArtist.textContent = artistStr || 'Overlay';
   }
 
-  applyOverlayConfig({ mode: overlayModeState, scale: overlayScaleState }, { persist: false, syncBackend: true });
+  const hasStoredOverlayCfg = localStorage.getItem(OVERLAY_MODE_KEY) !== null || localStorage.getItem(OVERLAY_SCALE_KEY) !== null;
+  applyOverlayConfig({ mode: overlayModeState, scale: overlayScaleState }, { persist: false, syncBackend: hasStoredOverlayCfg });
   const overlayModeToggle = document.getElementById('overlay-mode-toggle');
   if (overlayModeToggle) {
     overlayModeToggle.addEventListener('click', (e) => {
@@ -23440,6 +23669,9 @@ function bindCoverHoldZoom(wrapEl) {
     if (window.electronAPI.getMiniState) {
       window.electronAPI.getMiniState().then((st) => {
         if (st && typeof st === 'object') {
+          if (localStorage.getItem(OVERLAY_MODE_KEY) === null && st.overlayMode) {
+            applyOverlayConfig({ mode: st.overlayMode, scale: st.overlayScale }, { persist: true, syncBackend: false });
+          }
           miniModeState = Boolean(st.mini);
           miniPinnedState = Boolean(st.mini && st.pinned);
           miniOverlayState = Boolean(st.mini && st.overlay);
@@ -23480,15 +23712,20 @@ function bindCoverHoldZoom(wrapEl) {
     });
   }
 
+  async function toggleMiniOverlay() {
+    if (window.electronAPI && window.electronAPI.setMiniOverlay) {
+      miniOverlayState = Boolean(await window.electronAPI.setMiniOverlay(!miniOverlayState));
+    } else {
+      miniOverlayState = false;
+    }
+    checkCompactLayout();
+  }
+  window.toggleMiniOverlay = toggleMiniOverlay;
+
   const btnMiniOverlay = document.getElementById('btn-mini-overlay');
   if (btnMiniOverlay) {
-    btnMiniOverlay.addEventListener('click', async () => {
-      if (window.electronAPI && window.electronAPI.setMiniOverlay) {
-        miniOverlayState = Boolean(await window.electronAPI.setMiniOverlay(!miniOverlayState));
-      } else {
-        miniOverlayState = false;
-      }
-      checkCompactLayout();
+    btnMiniOverlay.addEventListener('click', () => {
+      toggleMiniOverlay();
     });
   }
 
@@ -24333,8 +24570,8 @@ function bindCoverHoldZoom(wrapEl) {
   (function initUpdateUI() {
     const api = window.electronAPI;
     const $ = (id) => document.getElementById(id);
-    let currentAppVersion = '0.6.9';
-    const formatDisplayVer = (v) => (!v || v === '44.2.0' || v.startsWith('44.2')) ? '0.6.9' : v;
+    let currentAppVersion = '0.7.0';
+    const formatDisplayVer = (v) => (!v || v === '44.2.0' || v.startsWith('44.2')) ? '0.7.0' : v;
     if (api && api.getAppVersion) {
       api.getAppVersion().then((v) => {
         if (v) {
@@ -24778,10 +25015,12 @@ function bindCoverHoldZoom(wrapEl) {
     queue: { code: 'KeyQ', ctrl: false, shift: false, alt: false, meta: false },
     karaoke: { code: 'KeyF', ctrl: false, shift: false, alt: false, meta: false },
     miniPlayer: { code: 'KeyP', ctrl: false, shift: false, alt: false, meta: false },
+    playerOverlay: { code: 'KeyO', ctrl: false, shift: false, alt: false, meta: false },
     search: { code: 'KeyK', ctrl: true, shift: false, alt: false, meta: false }
   };
 
   const defaultGlobalShortcuts = {
+    'overlay': { code: 'KeyJ', ctrl: true, shift: false, alt: true, meta: false },
     'play-pause': { code: 'Space', ctrl: true, shift: true, alt: false, meta: false },
     'next': { code: 'ArrowRight', ctrl: true, shift: true, alt: false, meta: false },
     'prev': { code: 'ArrowLeft', ctrl: true, shift: true, alt: false, meta: false },
@@ -24811,10 +25050,12 @@ function bindCoverHoldZoom(wrapEl) {
     { id: 'queue', label: 'Queue' },
     { id: 'karaoke', label: 'TV Karaoke' },
     { id: 'miniPlayer', label: 'Mini player' },
+    { id: 'playerOverlay', label: 'Player overlay' },
     { id: 'search', label: 'Search' }
   ];
 
   const GLOBAL_SHORTCUT_ITEMS = [
+    { id: 'overlay', label: 'Player overlay', alwaysActive: true },
     { id: 'play-pause', label: 'Play / Pause' },
     { id: 'next', label: 'Next track' },
     { id: 'prev', label: 'Previous track' },
@@ -25055,6 +25296,8 @@ function bindCoverHoldZoom(wrapEl) {
       if (typeof openTvKaraoke === 'function') openTvKaraoke();
     } else if (action === 'miniPlayer') {
       if (typeof toggleMiniWindow === 'function') toggleMiniWindow();
+    } else if (action === 'playerOverlay') {
+      if (typeof toggleMiniOverlay === 'function') toggleMiniOverlay();
     } else if (action === 'search' && el.searchInput) {
       el.searchInput.focus();
       el.searchInput.select();
@@ -25103,9 +25346,8 @@ function bindCoverHoldZoom(wrapEl) {
         cssEditorEl.classList.add('hidden');
         return;
       }
-      const openModals = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)'));
-      if (openModals.length > 0) {
-        const topModal = openModals[openModals.length - 1];
+      const topModal = getTopOpenModal();
+      if (topModal) {
         e.preventDefault();
         e.stopImmediatePropagation();
         if (typeof topModal._onCancel === 'function') topModal._onCancel();
@@ -30711,6 +30953,9 @@ function bindCoverHoldZoom(wrapEl) {
       const onUp = () => { drag = null; cv.classList.remove('dragging'); };
       const onWheel = (e) => { e.preventDefault(); const p = toCanvas(e); setZoom(k * (e.deltaY < 0 ? 1.08 : 1 / 1.08), p.x, p.y); };
       const onZoom = () => setZoom(parseFloat(zoom.value));
+      const prevFocus = typeof document !== 'undefined' && document.activeElement && typeof document.activeElement.focus === 'function'
+        ? document.activeElement
+        : null;
       const finish = (val) => {
         cv.removeEventListener('pointerdown', onDown);
         cv.removeEventListener('pointermove', onMove);
@@ -30722,6 +30967,11 @@ function bindCoverHoldZoom(wrapEl) {
         btnCancel.onclick = null;
         modal._onCancel = null;
         closeModal(modal);
+        if (prevFocus && prevFocus.isConnected) {
+          requestAnimationFrame(() => {
+            try { prevFocus.focus({ preventScroll: true }); } catch (_) {}
+          });
+        }
         resolve(val);
       };
       modal._onCancel = () => finish(null);
@@ -30742,42 +30992,51 @@ function bindCoverHoldZoom(wrapEl) {
         finish(out.toDataURL('image/webp', 0.9));
       };
       openModal(modal);
+      requestAnimationFrame(() => {
+        try { btnSave.focus({ preventScroll: true }); } catch (_) {}
+      });
     });
   }
 
+  let profileMediaPicking = false;
   async function profileMediaPick(key, maxSide) {
-    if (!(window.electronAPI && window.electronAPI.pickMedia)) return;
-    const url = await window.electronAPI.pickMedia();
-    if (!url) return;
-    if (key === 'jeem_user_avatar') {
-      let img = null;
-      try {
-        const blob = await (await fetch(url)).blob();
-        if (/^image\//i.test(blob.type)) {
-          const obj = URL.createObjectURL(blob);
-          img = await new Promise((res) => { const im = new Image(); im.onload = () => { URL.revokeObjectURL(obj); res(im); }; im.onerror = () => { URL.revokeObjectURL(obj); res(null); }; im.src = obj; });
-        }
-      } catch (_) {}
-      if (!img) { showToast(t('This file type cannot be used as an avatar'), 'error'); return; }
-      const cropped = await openAvatarCrop(img);
-      if (cropped) { localStorage.setItem(key, cropped); syncLocalAccountUI(); }
-      return;
-    }
+    if (!(window.electronAPI && window.electronAPI.pickMedia) || profileMediaPicking) return;
+    profileMediaPicking = true;
     try {
-      const head = await fetch(url, { method: 'HEAD' });
-      if (/^video\//i.test(head.headers.get('content-type') || '')) {
-        showToast(t('Videos cannot be used here, choose an image or a GIF'), 'error');
+      const url = await window.electronAPI.pickMedia();
+      if (!url) return;
+      if (key === 'jeem_user_avatar') {
+        let img = null;
+        try {
+          const blob = await (await fetch(url)).blob();
+          if (!blob.type || /^image\//i.test(blob.type) || blob.type === 'application/octet-stream') {
+            const obj = URL.createObjectURL(blob);
+            img = await new Promise((res) => { const im = new Image(); im.onload = () => { URL.revokeObjectURL(obj); res(im); }; im.onerror = () => { URL.revokeObjectURL(obj); res(null); }; im.src = obj; });
+          }
+        } catch (_) {}
+        if (!img) { showToast(t('This file type cannot be used as an avatar'), 'error'); return; }
+        const cropped = await openAvatarCrop(img);
+        if (cropped) { localStorage.setItem(key, cropped); syncLocalAccountUI(); }
         return;
       }
-    } catch (_) {}
-    const data = await profileMediaToData(url, maxSide);
-    if (data) {
-      localStorage.setItem(key, data);
-    } else {
-      localStorage.setItem(key, url);
-      showToast(t('This file is too large to be saved to your Google account'), 'error');
+      try {
+        const head = await fetch(url, { method: 'HEAD' });
+        if (/^video\//i.test(head.headers.get('content-type') || '')) {
+          showToast(t('Videos cannot be used here, choose an image or a GIF'), 'error');
+          return;
+        }
+      } catch (_) {}
+      const data = await profileMediaToData(url, maxSide);
+      if (data) {
+        localStorage.setItem(key, data);
+      } else {
+        localStorage.setItem(key, url);
+        showToast(t('This file is too large to be saved to your Google account'), 'error');
+      }
+      syncLocalAccountUI();
+    } finally {
+      profileMediaPicking = false;
     }
-    syncLocalAccountUI();
   }
 
   async function migrateProfileMedia() {
@@ -36282,33 +36541,51 @@ function bindCoverHoldZoom(wrapEl) {
   })();
 
   let toolsPollInterval = null;
-  let toolsWavyYt = null;
-  let toolsWavyFf = null;
+  var toolsWavyYt = null;
+  var toolsWavyFf = null;
+  var lastToolsStatus = null;
+  var toolsLastForce = false;
+  var toolsNotifyWhenReady = false;
+  var toolsIdlePolls = 0;
+  var toolsStartupRetryTimer = null;
 
-  const STATUS_ICONS = {
+  var STATUS_ICONS = {
     pending: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--md-sys-color-outline);"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
     downloading: '<svg class="g-spinner" style="width: 18px; height: 18px;" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20"/></svg>',
     done: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="color: #4cd964;"><polyline points="20 6 9 17 4 12"/></svg>',
     error: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--md-sys-color-error, #ff5449);"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
   };
 
+  function toolsApiUrl(path) {
+    if (typeof location !== 'undefined' && location && location.origin && location.origin.startsWith('http')) {
+      return path;
+    }
+    return state.serverPort ? `http://127.0.0.1:${state.serverPort}${path}` : path;
+  }
+
   function updateToolsUI(status) {
     if (!status) return;
-
-    const isYtDlp = Boolean(status.ytdlp !== undefined ? status.ytdlp : status.ytDlp);
-    const isFfmpeg = Boolean(status.ffmpeg || status.ffmpegOptional);
-    const isReady = isYtDlp && isFfmpeg;
-    state.toolsReady = isReady;
+    lastToolsStatus = status;
 
     const prog = status.progress || {};
+    const progStatus = String(prog.status || '');
+    const isDownloading = progStatus === 'downloading';
     const errorMsg = status.error || prog.error || '';
-    const isError = Boolean(errorMsg || prog.status === 'error');
+    const isError = Boolean(errorMsg || progStatus === 'error');
+    const isYtDlp = Boolean(status.ytdlp !== undefined ? status.ytdlp : status.ytDlp);
+    const isFfmpeg = Boolean(status.ffmpeg || status.ffmpegOptional);
+    const isReady = isYtDlp && isFfmpeg && !isDownloading && !isError;
+    const isDiskReady =
+      Boolean(status.ytDlpDisk !== undefined ? status.ytDlpDisk : isYtDlp) &&
+      Boolean(status.ffmpegDisk !== undefined ? status.ffmpegDisk : isFfmpeg);
+    state.toolsReady = isReady || (isDownloading && isDiskReady);
+
     const pct = typeof status.percent === 'number' ? status.percent : (typeof prog.percent === 'number' ? prog.percent : 0);
-    const step = status.step || (prog.tool ? `downloading ${prog.tool}` : '');
+    const step = String(status.step || (prog.tool ? `downloading ${prog.tool}` : ''));
 
     let activeTool = null;
-    if (step.includes('yt-dlp') || prog.tool === 'yt-dlp') activeTool = 'yt-dlp';
-    else if (step.includes('ffmpeg') || prog.tool === 'ffmpeg') activeTool = 'ffmpeg';
+    if (prog.tool === 'yt-dlp' || step.includes('yt-dlp')) activeTool = 'yt-dlp';
+    else if (prog.tool === 'ffmpeg' || step.includes('ffmpeg')) activeTool = 'ffmpeg';
     else if (!isYtDlp) activeTool = 'yt-dlp';
     else if (!isFfmpeg) activeTool = 'ffmpeg';
 
@@ -36326,12 +36603,14 @@ function bindCoverHoldZoom(wrapEl) {
         ytdlpStatus = isYtDlp ? 'done' : 'pending';
         ffmpegStatus = 'error';
       }
-    } else if (activeTool === 'yt-dlp') {
-      ytdlpStatus = 'downloading';
-      ffmpegStatus = isFfmpeg ? 'done' : 'pending';
-    } else if (activeTool === 'ffmpeg') {
-      ytdlpStatus = 'done';
-      ffmpegStatus = 'downloading';
+    } else if (isDownloading) {
+      if (activeTool === 'yt-dlp') {
+        ytdlpStatus = 'downloading';
+        ffmpegStatus = isFfmpeg ? 'done' : 'pending';
+      } else {
+        ytdlpStatus = isYtDlp ? 'done' : 'pending';
+        ffmpegStatus = 'downloading';
+      }
     } else {
       ytdlpStatus = isYtDlp ? 'done' : 'pending';
       ffmpegStatus = isFfmpeg ? 'done' : 'pending';
@@ -36345,10 +36624,14 @@ function bindCoverHoldZoom(wrapEl) {
     const pctYt = document.getElementById('tools-pct-ytdlp');
     const pctFf = document.getElementById('tools-pct-ffmpeg');
     if (pctYt) {
-      pctYt.textContent = ytdlpStatus === 'downloading' ? `${pct}%` : (ytdlpStatus === 'done' ? 'Ready' : (ytdlpStatus === 'error' ? 'Failed' : ''));
+      pctYt.textContent = ytdlpStatus === 'downloading'
+        ? `${pct}%`
+        : (ytdlpStatus === 'done' ? t('Ready') : (ytdlpStatus === 'error' ? t('Failed') : (isDownloading ? t('Waiting') : '')));
     }
     if (pctFf) {
-      pctFf.textContent = ffmpegStatus === 'downloading' ? `${pct}%` : (ffmpegStatus === 'done' ? 'Ready' : (ffmpegStatus === 'error' ? 'Failed' : ''));
+      pctFf.textContent = ffmpegStatus === 'downloading'
+        ? `${pct}%`
+        : (ffmpegStatus === 'done' ? t('Ready') : (ffmpegStatus === 'error' ? t('Failed') : (isDownloading ? t('Waiting') : '')));
     }
 
     const wrapYt = document.getElementById('tools-wavy-ytdlp');
@@ -36380,23 +36663,28 @@ function bindCoverHoldZoom(wrapEl) {
     const btnDismiss = document.getElementById('btn-dismiss-tools-modal');
     const btnClose = document.getElementById('btn-close-tools-modal');
 
-    
-
     if (btnClose) btnClose.style.display = 'inline-flex';
     if (btnDismiss) {
-      btnDismiss.textContent = isError ? 'Not now' : 'Continue in background';
+      btnDismiss.textContent = isDownloading ? t('Continue in background') : t('Not now');
       btnDismiss.style.display = 'inline-flex';
     }
-    if (btnDownload) btnDownload.style.display = 'none';
+    if (btnDownload) {
+      if (!isReady && !isDownloading && !isError) {
+        btnDownload.textContent = t('Download');
+        btnDownload.style.display = 'inline-flex';
+      } else {
+        btnDownload.style.display = 'none';
+      }
+    }
 
     if (isError) {
       if (errEl) {
-        errEl.textContent = errorMsg || 'Installation failed';
+        errEl.textContent = errorMsg || t('Installation failed');
         errEl.style.display = 'block';
       }
       if (btnRetry) {
         btnRetry.className = 'btn-pill-primary';
-        btnRetry.textContent = 'Retry download';
+        btnRetry.textContent = t('Retry download');
         btnRetry.style.display = 'inline-flex';
       }
     } else {
@@ -36406,61 +36694,111 @@ function bindCoverHoldZoom(wrapEl) {
 
     const statusText = document.getElementById('tools-status-text');
     const btnInstall = document.getElementById('btn-install-tools');
+    if (btnInstall) {
+      btnInstall.classList.remove('hidden');
+    }
     if (statusText) {
-      if (isReady) {
-        statusText.textContent = 'Installed';
+      if (isDownloading) {
+        const targetName = activeTool || 'tools';
+        statusText.textContent = t(`Downloading ${targetName} ${pct}%`);
         if (btnInstall) {
-          btnInstall.classList.add('hidden');
+          btnInstall.className = 'btn-outline-pill';
+          btnInstall.textContent = t(isDiskReady ? 'Reinstall' : 'Download');
+          btnInstall.disabled = true;
+        }
+      } else if (isReady) {
+        statusText.textContent = `${t('yt-dlp: installed')} · ${t('ffmpeg: installed')}`;
+        if (btnInstall) {
+          btnInstall.className = 'btn-outline-pill';
+          btnInstall.textContent = t('Reinstall');
           btnInstall.disabled = false;
         }
       } else if (isError) {
-        statusText.textContent = 'Download failed';
+        statusText.textContent = t('Download failed');
         if (btnInstall) {
-          btnInstall.classList.remove('hidden');
+          btnInstall.className = 'btn-pill-primary';
+          btnInstall.textContent = t('Retry download');
           btnInstall.disabled = false;
         }
       } else {
-        const stepDesc = step || `downloading ${activeTool || 'tools'}`;
-        statusText.textContent = `${stepDesc} ${pct}%`;
+        const ytPart = t(isYtDlp ? 'yt-dlp: installed' : 'yt-dlp: missing');
+        const ffPart = t(isFfmpeg ? 'ffmpeg: installed' : 'ffmpeg: missing');
+        statusText.textContent = `${ytPart} · ${ffPart}`;
         if (btnInstall) {
-          btnInstall.classList.remove('hidden');
-          btnInstall.disabled = true;
+          btnInstall.className = 'btn-pill-primary';
+          btnInstall.textContent = t('Download');
+          btnInstall.disabled = false;
         }
       }
     }
 
     if (isReady) {
       const modal = document.getElementById('tools-install-modal');
-      if (modal) closeModal(modal);
+      if (modal && !modal.classList.contains('hidden')) closeModal(modal);
+      if (toolsNotifyWhenReady) {
+        toolsNotifyWhenReady = false;
+        if (typeof showToast === 'function') {
+          showToast('yt-dlp and ffmpeg are ready', 'success');
+        }
+      }
     }
   }
 
   function pollToolsStatus() {
     if (toolsPollInterval) return;
     toolsPollInterval = setInterval(async () => {
-      if (!state.serverPort) return;
       try {
-        const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/tools/status`);
+        const res = await fetch(toolsApiUrl('/api/tools/status'));
+        if (!res.ok) return;
         const status = await res.json();
         updateToolsUI(status);
-        const isReady = Boolean(status.ytdlp !== undefined ? status.ytdlp : status.ytDlp) && Boolean(status.ffmpeg || status.ffmpegOptional);
-        const isError = Boolean(status.error || (status.progress && status.progress.status === 'error'));
+        const prog = status.progress || {};
+        const isDownloading = prog.status === 'downloading';
+        const isYtDlp = Boolean(status.ytdlp !== undefined ? status.ytdlp : status.ytDlp);
+        const isFfmpeg = Boolean(status.ffmpeg || status.ffmpegOptional);
+        const isError = Boolean(status.error || prog.status === 'error');
+        const isReady = isYtDlp && isFfmpeg && !isDownloading && !isError;
         if (isReady) {
+          toolsIdlePolls = 0;
           clearInterval(toolsPollInterval);
           toolsPollInterval = null;
           state.toolsReady = true;
           const modal = document.getElementById('tools-install-modal');
-          if (modal) closeModal(modal);
+          if (modal && !modal.classList.contains('hidden')) closeModal(modal);
         } else if (isError) {
+          toolsIdlePolls = 0;
           clearInterval(toolsPollInterval);
           toolsPollInterval = null;
+        } else if (isDownloading) {
+          toolsIdlePolls = 0;
+        } else {
+          toolsIdlePolls++;
+          if (toolsIdlePolls === 3) {
+            const retryUrl = toolsApiUrl(toolsLastForce ? '/api/tools/install?force=1' : '/api/tools/install');
+            fetch(retryUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ force: toolsLastForce })
+            }).catch(() => {});
+          } else if (toolsIdlePolls >= 8) {
+            clearInterval(toolsPollInterval);
+            toolsPollInterval = null;
+          }
         }
       } catch (e) {}
     }, 500);
   }
 
-  function startToolsInstall(manual = false) {
-    if (manual) state.toolsModalDismissed = false;
+  async function startToolsInstall(opts = false) {
+    const manual = typeof opts === 'object' && opts !== null ? Boolean(opts.manual) : Boolean(opts);
+    const force = typeof opts === 'object' && opts !== null ? Boolean(opts.force) : false;
+    toolsLastForce = force;
+    toolsIdlePolls = 0;
+    if (manual) {
+      state.toolsModalDismissed = false;
+      toolsNotifyWhenReady = true;
+    }
+
     const btnInstall = document.getElementById('btn-install-tools');
     if (btnInstall) btnInstall.disabled = true;
 
@@ -36475,35 +36813,61 @@ function bindCoverHoldZoom(wrapEl) {
 
     if (btnClose) btnClose.style.display = 'inline-flex';
     if (btnDismiss) {
-      btnDismiss.textContent = 'Continue in background';
+      btnDismiss.textContent = t('Continue in background');
       btnDismiss.style.display = 'inline-flex';
     }
     if (btnDownload) btnDownload.style.display = 'none';
     if (btnRetry) btnRetry.style.display = 'none';
     if (errEl) errEl.style.display = 'none';
 
-    if (state.serverPort) {
-      fetch(`http://127.0.0.1:${state.serverPort}/api/tools/install`, { method: 'POST' }).catch(() => {
-        fetch(`http://127.0.0.1:${state.serverPort}/api/tools-install`, { method: 'POST' }).catch(() => {});
+    const installPath = force ? '/api/tools/install?force=1' : '/api/tools/install';
+    const fallbackPath = force ? '/api/tools-install?force=1' : '/api/tools-install';
+    try {
+      const res = await fetch(toolsApiUrl(installPath), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force })
       });
+      if (res && res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.status) updateToolsUI(data.status);
+      }
+    } catch (_) {
+      try {
+        await fetch(toolsApiUrl(fallbackPath), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force })
+        });
+      } catch (_) {}
     }
     pollToolsStatus();
   }
 
-  async function checkToolsStatus(promptUser = false) {
-    if (!state.serverPort) return;
+  async function checkToolsStatus(promptUser = false, attempt = 0) {
+    if (toolsStartupRetryTimer && attempt === 0) {
+      clearTimeout(toolsStartupRetryTimer);
+      toolsStartupRetryTimer = null;
+    }
     try {
-      const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/tools/status`);
+      const res = await fetch(toolsApiUrl('/api/tools/status'));
+      if (!res || !res.ok) throw new Error('tools status unavailable');
       const status = await res.json();
       updateToolsUI(status);
 
+      const prog = status.progress || {};
+      const isDownloading = prog.status === 'downloading';
       const isYtDlp = Boolean(status.ytdlp !== undefined ? status.ytdlp : status.ytDlp);
       const isFfmpeg = Boolean(status.ffmpeg || status.ffmpegOptional);
-      if (!isYtDlp || !isFfmpeg) {
-        state.toolsReady = false;
+      if (isDownloading) {
         const modal = document.getElementById('tools-install-modal');
         if (modal && (promptUser || !state.toolsModalDismissed)) openModal(modal);
-        startToolsInstall(promptUser);
+        pollToolsStatus();
+      } else if (!isYtDlp || !isFfmpeg) {
+        state.toolsReady = false;
+        if (promptUser) {
+          await startToolsInstall({ manual: false, force: false });
+        }
       } else {
         state.toolsReady = true;
         const modal = document.getElementById('tools-install-modal');
@@ -36511,13 +36875,38 @@ function bindCoverHoldZoom(wrapEl) {
           closeModal(modal);
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      if (promptUser && attempt < 4) {
+        const delays = [450, 1100, 2400, 4500];
+        toolsStartupRetryTimer = setTimeout(() => {
+          toolsStartupRetryTimer = null;
+          return checkToolsStatus(true, attempt + 1);
+        }, delays[attempt] || 3000);
+      }
+    }
+  }
+
+  window.addEventListener('jeem:langchange', () => {
+    if (lastToolsStatus) updateToolsUI(lastToolsStatus);
+  });
+
+  const btnOpenToolsFolder = document.getElementById('btn-open-tools-folder');
+  if (btnOpenToolsFolder) {
+    btnOpenToolsFolder.addEventListener('click', () => {
+      if (window.electronAPI && typeof window.electronAPI.openToolsFolder === 'function') {
+        window.electronAPI.openToolsFolder();
+      }
+    });
   }
 
   const btnInstallTools = document.getElementById('btn-install-tools');
   if (btnInstallTools) {
     btnInstallTools.addEventListener('click', () => {
-      startToolsInstall(true);
+      const diskBothInstalled = lastToolsStatus
+        ? (Boolean(lastToolsStatus.ytDlpDisk !== undefined ? lastToolsStatus.ytDlpDisk : (lastToolsStatus.ytdlp ?? lastToolsStatus.ytDlp)) &&
+           Boolean(lastToolsStatus.ffmpegDisk !== undefined ? lastToolsStatus.ffmpegDisk : lastToolsStatus.ffmpeg))
+        : Boolean(state.toolsReady);
+      startToolsInstall({ manual: true, force: diskBothInstalled });
     });
   }
 
@@ -36529,13 +36918,13 @@ function bindCoverHoldZoom(wrapEl) {
 
   if (btnConfirmInstallTools) {
     btnConfirmInstallTools.addEventListener('click', () => {
-      startToolsInstall();
+      startToolsInstall({ manual: true, force: toolsLastForce });
     });
   }
 
   if (btnRetryTools) {
     btnRetryTools.addEventListener('click', () => {
-      startToolsInstall();
+      startToolsInstall({ manual: true, force: toolsLastForce });
     });
   }
 
@@ -36571,6 +36960,7 @@ function bindCoverHoldZoom(wrapEl) {
   const btnOpenShortcuts = document.getElementById('btn-open-shortcuts');
   const btnOpenShortcutsGeneral = document.getElementById('btn-open-shortcuts-general');
   const btnEditGlobalShortcuts = document.getElementById('btn-edit-global-shortcuts');
+  const btnEditOverlayShortcut = document.getElementById('btn-edit-overlay-shortcut');
   const shortcutsModal = document.getElementById('shortcuts-modal');
   const btnCloseShortcutsModal = document.getElementById('btn-close-shortcuts-modal');
   const shortcutsTabsEl = document.getElementById('shortcuts-tabs');
@@ -36689,12 +37079,27 @@ function bindCoverHoldZoom(wrapEl) {
       const isModified = !bindingsEqual(binding, defBinding);
 
       const row = document.createElement('div');
-      row.className = 'shortcut-row';
+      row.className = 'shortcut-row' + (scope === 'global' && item.alwaysActive ? ' always-active' : '');
 
-      const label = document.createElement('span');
-      label.className = 'shortcut-label';
-      label.textContent = item.label;
-      row.appendChild(label);
+      if (scope === 'global' && item.alwaysActive) {
+        const wrap = document.createElement('div');
+        wrap.className = 'shortcut-label-wrap';
+        const label = document.createElement('span');
+        label.className = 'shortcut-label';
+        label.style.flex = '0 1 auto';
+        label.textContent = item.label;
+        const badge = document.createElement('span');
+        badge.className = 'shortcut-always-badge';
+        badge.textContent = 'Always active';
+        wrap.appendChild(label);
+        wrap.appendChild(badge);
+        row.appendChild(wrap);
+      } else {
+        const label = document.createElement('span');
+        label.className = 'shortcut-label';
+        label.textContent = item.label;
+        row.appendChild(label);
+      }
 
       const controls = document.createElement('div');
       controls.className = 'shortcut-controls';
@@ -36748,6 +37153,43 @@ function bindCoverHoldZoom(wrapEl) {
     shortcutsListEl.appendChild(frag);
   }
 
+  function syncOverlayShortcutHints() {
+    const binding = globalShortcutBindings && globalShortcutBindings.overlay;
+    const parts = binding ? formatBindingParts(binding) : [];
+    const spaced = parts.join(' + ');
+    const compact = parts.join('+');
+
+    const previewKbd = document.getElementById('overlay-preview-kbd') || document.querySelector('.overlay-preview-kbd');
+    if (previewKbd) {
+      previewKbd.textContent = spaced;
+      previewKbd.style.display = spaced ? '' : 'none';
+    }
+    const hintEl = document.getElementById('overlay-setting-hint') || document.querySelector('#setting-mini-overlay .setting-hint');
+    if (hintEl) {
+      hintEl.textContent = compact
+        ? `Always-on-top click-through widget (${compact})`
+        : 'Always-on-top click-through widget';
+    }
+    const overlayBtn = document.getElementById('btn-mini-overlay');
+    if (overlayBtn) {
+      overlayBtn.setAttribute(
+        'title',
+        compact ? `Overlay mode (click-through, ${compact})` : 'Overlay mode (click-through)'
+      );
+    }
+  }
+
+  if (window.electronAPI && window.electronAPI.getGlobalShortcutBindings) {
+    Promise.resolve(window.electronAPI.getGlobalShortcutBindings())
+      .then((saved) => {
+        if (saved && typeof saved === 'object') {
+          globalShortcutBindings = cloneShortcutMap(saved, defaultGlobalShortcuts);
+          syncOverlayShortcutHints();
+        }
+      })
+      .catch(() => {});
+  }
+
   async function applyShortcutBinding(scope, action, newBinding) {
     const items = scope === 'global' ? GLOBAL_SHORTCUT_ITEMS : APP_SHORTCUT_ITEMS;
     const map = scope === 'global' ? globalShortcutBindings : appShortcuts;
@@ -36778,13 +37220,23 @@ function bindCoverHoldZoom(wrapEl) {
       if (res && res.bindings) {
         globalShortcutBindings = cloneShortcutMap(res.bindings, defaultGlobalShortcuts);
       }
+      syncOverlayShortcutHints();
       if (res && Array.isArray(res.failed) && res.failed.length) {
-        showToast('Could not register global shortcut (key may be used by another app or unsupported)', 'error');
+        const needsMod = res.failed.some(f => f && typeof f.error === 'string' && /modifier/i.test(f.error));
+        showToast(
+          needsMod
+            ? 'Global shortcuts require Ctrl, Alt, or Win (or a media key)'
+            : 'Could not register global shortcut (key may be used by another app or unsupported)',
+          'error'
+        );
       } else if (conflictLabel) {
         showToast(`Reassigned from "${conflictLabel}"`, 'info');
       }
-    } else if (conflictLabel) {
-      showToast(`Reassigned from "${conflictLabel}"`, 'info');
+    } else {
+      syncOverlayShortcutHints();
+      if (conflictLabel) {
+        showToast(`Reassigned from "${conflictLabel}"`, 'info');
+      }
     }
     renderShortcutsList();
   }
@@ -36814,6 +37266,7 @@ function bindCoverHoldZoom(wrapEl) {
         const saved = await window.electronAPI.getGlobalShortcutBindings();
         if (saved && typeof saved === 'object') {
           globalShortcutBindings = cloneShortcutMap(saved, defaultGlobalShortcuts);
+          syncOverlayShortcutHints();
         }
       }
     }
@@ -36875,6 +37328,7 @@ function bindCoverHoldZoom(wrapEl) {
         if (window.electronAPI && window.electronAPI.resetGlobalShortcutBindings) {
           const res = await window.electronAPI.resetGlobalShortcutBindings();
           globalShortcutBindings = cloneShortcutMap(res && res.bindings, defaultGlobalShortcuts);
+          syncOverlayShortcutHints();
           if (res && Array.isArray(res.failed) && res.failed.length) {
             showToast('Could not register global shortcut (key may be used by another app or unsupported)', 'error');
           } else {
@@ -36882,6 +37336,7 @@ function bindCoverHoldZoom(wrapEl) {
           }
         } else {
           globalShortcutBindings = cloneShortcutMap(null, defaultGlobalShortcuts);
+          syncOverlayShortcutHints();
           showToast('Global shortcuts reset to defaults', 'success');
         }
       } else {
@@ -36901,6 +37356,9 @@ function bindCoverHoldZoom(wrapEl) {
   }
   if (btnEditGlobalShortcuts && shortcutsModal) {
     btnEditGlobalShortcuts.addEventListener('click', () => openShortcutsModal('global'));
+  }
+  if (btnEditOverlayShortcut && shortcutsModal) {
+    btnEditOverlayShortcut.addEventListener('click', () => openShortcutsModal('global'));
   }
   if (shortcutsModal) {
     shortcutsModal.addEventListener('click', (event) => {
@@ -37447,6 +37905,16 @@ function bindCoverHoldZoom(wrapEl) {
     if (tracksList) {
       tracksList.style.display = showSongs ? '' : 'none';
     }
+    requestAnimationFrame(() => {
+      [albumsContainer, playlistsContainer].forEach((box) => {
+        if (!box || box.style.display === 'none') return;
+        const row = box.querySelector('.search-albums-row');
+        if (row) {
+          updateRowFade(row);
+          if (typeof row._sync === 'function') row._sync();
+        }
+      });
+    });
   }
 
 
@@ -39001,7 +39469,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (appDragRaf) { cancelAnimationFrame(appDragRaf); appDragRaf = 0; }
     if (appGlideEl) { appGlideEl.classList.remove('hw-gliding'); appGlideEl = null; }
   };
-  document.addEventListener('wheel', stopAppDragInertia, { passive: true });
+  document.addEventListener('wheel', stopAppDragInertia, { capture: true, passive: true });
   document.addEventListener('dragstart', (e) => {
     if (e.target && e.target.closest && e.target.closest(DRAG_SCROLL_SEL) && !e.target.closest('#home-wave-hub')) {
       e.preventDefault();
@@ -39013,6 +39481,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const scroller = e.target.closest(DRAG_SCROLL_SEL);
     if (!scroller || scroller.scrollWidth <= scroller.clientWidth + 1) return;
     stopAppDragInertia();
+    if (typeof scroller._stopWheelGlide === 'function') scroller._stopWheelGlide();
     const startX = e.clientX, startScroll = scroller.scrollLeft;
     let dragged = false, lastX = startX, lastTime = Date.now(), velocity = 0;
     const onMove = (ev) => {
@@ -39030,6 +39499,7 @@ document.addEventListener('DOMContentLoaded', () => {
       lastX = ev.clientX;
       lastTime = now;
       scroller.scrollLeft = startScroll - dx;
+      if (typeof scroller._sync === 'function') scroller._sync();
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
@@ -39043,16 +39513,20 @@ document.addEventListener('DOMContentLoaded', () => {
       };
       document.addEventListener('click', swallow, true);
       setTimeout(() => document.removeEventListener('click', swallow, true), 0);
-      const reduced = document.documentElement.classList.contains('force-reduced-motion') || document.body.classList.contains('perf');
+      const reduced = document.documentElement.classList.contains('force-reduced-motion')
+        || document.body.classList.contains('perf')
+        || localStorage.getItem('jeem_adv_reduce_motion') === 'true';
       if (Date.now() - lastTime > 80) velocity = 0;
       if (!reduced && Math.abs(velocity) > 1.2) {
         appGlideEl = scroller;
         scroller.classList.add('hw-gliding');
         const glide = () => {
+          if (scroller.isConnected === false) { stopAppDragInertia(); return; }
           velocity *= 0.92;
           if (Math.abs(velocity) < 0.5) { stopAppDragInertia(); return; }
           const prev = scroller.scrollLeft;
           scroller.scrollLeft += velocity;
+          if (typeof scroller._sync === 'function') scroller._sync();
           if (scroller.scrollLeft === prev) { stopAppDragInertia(); return; }
           appDragRaf = requestAnimationFrame(glide);
         };

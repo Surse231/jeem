@@ -23,9 +23,18 @@
   }
 
   function activeModal() {
-    const modals = Array.from(document.querySelectorAll('.modal-backdrop.visible:not(.hidden), .modal-backdrop:not(.hidden)'));
-    const visible = modals.filter(isElementVisible);
-    return visible.length ? visible[visible.length - 1] : null;
+    const modals = Array.from(document.querySelectorAll('.modal-backdrop.visible:not(.hidden), .modal-backdrop:not(.hidden)'))
+      .filter((m) => !m._closeTimer && isElementVisible(m));
+    if (!modals.length) return null;
+    modals.sort((a, b) => {
+      const za = parseInt(getComputedStyle(a).zIndex, 10) || 0;
+      const zb = parseInt(getComputedStyle(b).zIndex, 10) || 0;
+      if (za !== zb) return za - zb;
+      const oa = Number(a.dataset && a.dataset.modalOrder) || 0;
+      const ob = Number(b.dataset && b.dataset.modalOrder) || 0;
+      return oa - ob;
+    });
+    return modals[modals.length - 1];
   }
 
   const CLOSE_BTN_SELECTORS = [

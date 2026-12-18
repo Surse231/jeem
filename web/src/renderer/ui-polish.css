@@ -340,6 +340,33 @@
     opacity: 0.62;
   }
 
+  .shortcuts-list.global-disabled .shortcut-row.always-active {
+    opacity: 1;
+  }
+
+  .shortcut-label-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+    flex-wrap: wrap;
+  }
+
+  .shortcut-always-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: calc(10.5px * var(--font-scale, 1));
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--md-sys-color-primary);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 28%, transparent);
+    white-space: nowrap;
+  }
+
   .shortcut-row {
     display: flex;
     align-items: center;

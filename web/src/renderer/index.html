@@ -2146,18 +2146,21 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             </div>
 
             <div class="setting-item" id="tools-row">
-              <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                  <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--md-sys-color-surface-container-high); display: flex; align-items: center; justify-content: center; color: var(--md-sys-color-primary);">
+              <div class="setting-item-top" style="align-items: center; justify-content: space-between; gap: 12px;">
+                <div style="display: flex; align-items: center; gap: 12px; min-width: 0;">
+                  <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--md-sys-color-surface-container-high); display: flex; align-items: center; justify-content: center; color: var(--md-sys-color-primary); flex-shrink: 0;">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
                   </div>
-                  <div style="display: flex; flex-direction: column;">
-                    <span class="setting-name">Required tools</span>
-                    <span class="setting-hint" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">yt-dlp and ffmpeg</span>
-                    <span id="tools-status-text" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);"></span>
+                  <div style="display: flex; flex-direction: column; min-width: 0;">
+                    <span class="setting-name" data-i18n>Required tools</span>
+                    <span class="setting-hint" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);" data-i18n>yt-dlp and ffmpeg</span>
+                    <span id="tools-status-text" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline); font-variant-numeric: tabular-nums;"></span>
                   </div>
                 </div>
-                <button type="button" class="btn-pill-primary" id="btn-install-tools" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));">Download</button>
+                <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                  <button type="button" class="btn-outline-pill" id="btn-open-tools-folder" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));" data-i18n>Open folder</button>
+                  <button type="button" class="btn-pill-primary" id="btn-install-tools" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));" data-i18n>Download</button>
+                </div>
               </div>
             </div>
 
@@ -2330,7 +2333,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                         <span class="setting-name">Minimize to tray on close</span>
                         <span class="setting-hint" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Keep running in background when window is closed</span>
                       </div>
-                      <button type="button" class="effect-switch-btn active" id="btn-tray-on-close"><span class="thumb"></span></button>
+                      <button type="button" class="effect-switch-btn" id="btn-tray-on-close"><span class="thumb"></span></button>
                     </div>
                   </div>
 
@@ -2338,8 +2341,9 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                     <div class="setting-item-top" style="align-items: center;">
                       <div style="display: flex; flex-direction: column; gap: 2px;">
                         <span class="setting-name" data-i18n>Mini-player overlay</span>
-                        <span class="setting-hint" data-i18n>Always-on-top click-through widget (Ctrl+Alt+J)</span>
+                        <span class="setting-hint" id="overlay-setting-hint" data-i18n>Always-on-top click-through widget (Ctrl+Alt+J)</span>
                       </div>
+                      <button type="button" class="btn-outline-pill" id="btn-edit-overlay-shortcut" style="padding: 5px 12px; font-size: calc(12px * var(--font-scale, 1)); flex-shrink: 0;" data-i18n>Edit binds</button>
                     </div>
                     <div class="theme-mode-toggle" id="overlay-mode-toggle" style="margin-top: 8px;">
                       <button type="button" class="theme-mode-btn active" id="overlay-mode-full" data-overlay-mode="full" aria-pressed="true" data-i18n>Full (disc & title)</button>
@@ -2357,7 +2361,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                         <span class="overlay-preview-dims" id="overlay-preview-dims">250 × 76 px</span>
                       </div>
                       <div class="overlay-preview-stage" id="overlay-preview-stage">
-                        <span class="overlay-preview-kbd">Ctrl + Alt + J</span>
+                        <span class="overlay-preview-kbd" id="overlay-preview-kbd" translate="no">Ctrl + Alt + J</span>
                         <div class="overlay-preview-card" id="overlay-preview-card" aria-hidden="true">
                           <div class="mod-disc is-spinning" id="overlay-preview-disc">
                             <img class="mod-disc-art" id="overlay-preview-art" alt="">
@@ -2638,7 +2642,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                   </div>
                   <div style="display: flex; flex-direction: column;">
                     <span class="setting-name">Jeem</span>
-                    <span id="about-version" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Version 0.6.9</span>
+                    <span id="about-version" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Version 0.7.0</span>
                   </div>
                 </div>
                 <button type="button" class="btn-pill-primary" id="btn-check-updates" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));">Check for updates</button>
@@ -2685,7 +2689,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
               </svg>
               Jeem
             </span>
-            <span class="settings-version-tag">v0.6.9</span>
+            <span class="settings-version-tag">v0.7.0</span>
           </div>
             </div>
           </div>
@@ -3317,19 +3321,19 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
   <div class="modal-backdrop hidden" id="tools-install-modal" role="dialog" aria-modal="true">
     <div class="dialog-card tools-install-card" style="width: 420px;">
       <div class="dialog-header">
-        <h3 id="tools-modal-title">Required tools</h3>
+        <h3 id="tools-modal-title" data-i18n>Required tools</h3>
         <button type="button" class="btn-icon-pill" id="btn-close-tools-modal" title="Close" style="display: none;">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
-      <p id="tools-modal-desc" style="margin: 0; color: var(--md-sys-color-on-surface-variant); font-size: calc(13px * var(--font-scale, 1)); line-height: 1.4;">Jeem needs yt-dlp and ffmpeg to play and save tracks (~400 MB).</p>
+      <p id="tools-modal-desc" style="margin: 0; color: var(--md-sys-color-on-surface-variant); font-size: calc(13px * var(--font-scale, 1)); line-height: 1.4;" data-i18n>Jeem needs yt-dlp and ffmpeg to play and save tracks (~400 MB).</p>
 
       <div class="tools-list" style="display: flex; flex-direction: column; gap: 10px; margin-top: 6px;">
         <div class="tools-row" id="tools-row-ytdlp" style="background: var(--md-sys-color-surface-container); border-radius: var(--md-shape-corner-m); padding: 12px 16px; display: flex; flex-direction: column; gap: 8px;">
           <div style="display: flex; align-items: center; justify-content: space-between;">
             <div style="display: flex; align-items: center; gap: 10px;">
-              <span style="font-weight: 600; font-size: calc(14px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface);">yt-dlp</span>
-              <span id="tools-pct-ytdlp" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);"></span>
+              <span style="font-weight: 600; font-size: calc(14px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface);" translate="no">yt-dlp</span>
+              <span id="tools-pct-ytdlp" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline); font-variant-numeric: tabular-nums;"></span>
             </div>
             <div class="tools-status-icon" id="tools-icon-ytdlp"></div>
           </div>
@@ -3339,8 +3343,8 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         <div class="tools-row" id="tools-row-ffmpeg" style="background: var(--md-sys-color-surface-container); border-radius: var(--md-shape-corner-m); padding: 12px 16px; display: flex; flex-direction: column; gap: 8px;">
           <div style="display: flex; align-items: center; justify-content: space-between;">
             <div style="display: flex; align-items: center; gap: 10px;">
-              <span style="font-weight: 600; font-size: calc(14px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface);">ffmpeg</span>
-              <span id="tools-pct-ffmpeg" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);"></span>
+              <span style="font-weight: 600; font-size: calc(14px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface);" translate="no">ffmpeg</span>
+              <span id="tools-pct-ffmpeg" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline); font-variant-numeric: tabular-nums;"></span>
             </div>
             <div class="tools-status-icon" id="tools-icon-ffmpeg"></div>
           </div>
@@ -3351,9 +3355,9 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
       <div id="tools-error-msg" style="display: none; color: var(--md-sys-color-error, #ffb4ab); font-size: calc(12px * var(--font-scale, 1)); background: rgba(255, 84, 73, 0.1); border-radius: 8px; padding: 8px 12px; word-break: break-word;"></div>
 
       <div class="dialog-actions" id="tools-dialog-actions" style="margin-top: 6px;">
-        <button type="button" class="btn-outline-pill" id="btn-dismiss-tools-modal" style="display: none;">Not now</button>
-        <button type="button" class="btn-pill-primary" id="btn-confirm-install-tools" style="display: none;">Download</button>
-        <button type="button" class="btn-pill-primary" id="btn-retry-tools" style="display: none;">Retry download</button>
+        <button type="button" class="btn-outline-pill" id="btn-dismiss-tools-modal" style="display: none;" data-i18n>Not now</button>
+        <button type="button" class="btn-pill-primary" id="btn-confirm-install-tools" style="display: none;" data-i18n>Download</button>
+        <button type="button" class="btn-pill-primary" id="btn-retry-tools" style="display: none;" data-i18n>Retry download</button>
       </div>
     </div>
   </div>
@@ -4045,7 +4049,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     <div class="ota-update-sheet" id="update-sheet-card">
       <div class="ota-update-time" id="update-release-time">Just now</div>
       <div class="ota-update-top-row">
-        <span class="ota-update-version" id="update-version-badge">v0.6.9</span>
+        <span class="ota-update-version" id="update-version-badge">v0.7.0</span>
         <div class="ota-update-actions">
           <button class="ota-btn-update" id="btn-update-now" type="button" data-i18n>Update</button>
           <button class="ota-btn-ignore" id="btn-update-later" type="button" data-i18n>Ignore</button>
@@ -4345,24 +4349,6 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     </div>
   </div>
 
-  <div class="modal-backdrop hidden" id="avatar-crop-modal" role="dialog" aria-modal="true">
-    <div class="dialog-card avatar-crop-card">
-      <h3 style="margin: 0 0 6px;" data-i18n>Choose visible area</h3>
-      <p class="avatar-crop-hint" data-i18n>Drag the photo and use the slider to zoom</p>
-      <canvas id="avatar-crop-canvas" width="320" height="320"></canvas>
-      <input type="range" class="pill-range" id="avatar-crop-zoom" min="1" max="4" step="0.01" value="1">
-      <div class="dialog-actions" style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px;">
-        <button type="button" class="btn-outline-pill" id="btn-avatar-crop-cancel"><span data-i18n>Cancel</span></button>
-        <button type="button" class="btn-pill-primary" id="btn-avatar-crop-save"><span data-i18n>Save</span></button>
-      </div>
-    </div>
-  </div>
-
-  <div class="modal-backdrop hidden" id="avatar-zoom-modal" role="dialog" aria-modal="true" aria-label="Avatar preview">
-    <button type="button" class="btn-icon-pill avatar-zoom-close" aria-label="Close" title="Close" style="position:fixed;top:48px;right:24px;width:40px;height:40px;background:rgba(0,0,0,0.55);color:#fff;border:1px solid rgba(255,255,255,0.2);">✕</button>
-    <img id="avatar-zoom-img" class="avatar-zoom-img" alt="Avatar preview" draggable="false" />
-  </div>
-
   <div class="modal-backdrop hidden" id="profile-edit-modal" role="dialog" aria-modal="true">
     <div class="dialog-card profile-edit-card">
       <h3 style="margin: 0 0 14px;" data-i18n>Edit profile</h3>
@@ -4386,6 +4372,24 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         <button type="button" class="btn-pill-primary" id="btn-profile-edit-done"><span data-i18n>Done</span></button>
       </div>
     </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="avatar-crop-modal" role="dialog" aria-modal="true">
+    <div class="dialog-card avatar-crop-card">
+      <h3 style="margin: 0 0 6px;" data-i18n>Choose visible area</h3>
+      <p class="avatar-crop-hint" data-i18n>Drag the photo and use the slider to zoom</p>
+      <canvas id="avatar-crop-canvas" width="320" height="320"></canvas>
+      <input type="range" class="pill-range" id="avatar-crop-zoom" min="1" max="4" step="0.01" value="1">
+      <div class="dialog-actions" style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px;">
+        <button type="button" class="btn-outline-pill" id="btn-avatar-crop-cancel"><span data-i18n>Cancel</span></button>
+        <button type="button" class="btn-pill-primary" id="btn-avatar-crop-save"><span data-i18n>Save</span></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="avatar-zoom-modal" role="dialog" aria-modal="true" aria-label="Avatar preview">
+    <button type="button" class="btn-icon-pill avatar-zoom-close" aria-label="Close" title="Close" style="position:fixed;top:48px;right:24px;width:40px;height:40px;background:rgba(0,0,0,0.55);color:#fff;border:1px solid rgba(255,255,255,0.2);">✕</button>
+    <img id="avatar-zoom-img" class="avatar-zoom-img" alt="Avatar preview" draggable="false" />
   </div>
 
   <div class="modal-backdrop hidden" id="lastfm-modal" role="dialog" aria-modal="true">

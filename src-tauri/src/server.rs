@@ -71,6 +71,8 @@ fn requires_post(path: &str) -> bool {
     matches!(
         path,
         "/api/clear-offline-library"
+            | "/api/tools/install"
+            | "/api/tools-install"
             | "/api/library-add"
             | "/api/library-update"
             | "/api/library-remove"
@@ -363,8 +365,14 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
         "/api/video-meta" => ok(ytm::video_meta(ctx, &get("id")).await),
         "/api/tools/status" | "/api/tools-status" => ok(tools::status(ctx)),
         "/api/tools/install" | "/api/tools-install" => {
-            tauri::async_runtime::spawn(tools::install(ctx.clone()));
-            ok(json!({ "started": true }))
+            let force_q = matches!(get("force").as_str(), "1" | "true");
+            let force_body = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("force").and_then(Value::as_bool))
+                .unwrap_or(false);
+            let force = force_q || force_body;
+            let started = tools::start_install(ctx.clone(), force);
+            ok(json!({ "started": started, "force": force, "status": tools::status(ctx) }))
         }
         "/api/search" => {
             let platform = if get("platform").is_empty() { "ytmusic".to_string() } else { get("platform") };
@@ -918,7 +926,7 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             ctx.app.restart();
         }
         "setTrayOnClose" => {
-            shell::set(ctx, "trayOnClose", json!(arg(0).as_bool().unwrap_or(true)));
+            shell::set(ctx, "trayOnClose", json!(arg(0).as_bool().unwrap_or(false)));
             Value::Null
         }
         "setOfflineSave" => {
@@ -971,6 +979,12 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             let _ = ctx.app.opener().open_path(ctx.data_dir.to_string_lossy(), None::<&str>);
             Value::Null
         }
+        "openToolsFolder" => {
+            use tauri_plugin_opener::OpenerExt;
+            let _ = std::fs::create_dir_all(&ctx.tools_dir);
+            let _ = ctx.app.opener().open_path(ctx.tools_dir.to_string_lossy(), None::<&str>);
+            Value::Null
+        }
         "getDiagnostics" => json!(format!(
             "Jeem v{}\nPlatform: win32\nPort: {}\nDataDir: {}",
             ctx.app.package_info().version,
@@ -978,14 +992,20 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             ctx.data_dir.to_string_lossy()
         )),
         "logError" => {
-            let entry = arg(0);
-            let msg = if let Some(s) = entry.as_str() {
-                s.to_string()
-            } else {
-                entry.to_string()
-            };
-            if !msg.is_empty() && msg != "null" {
-                log_line(ctx, &format!("renderer: {}", msg.chars().take(1200).collect::<String>()));
+            let parts: Vec<String> = payload
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|v| !v.is_null())
+                        .map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))
+                        .filter(|s| !s.trim().is_empty() && s != "null")
+                        .collect()
+                })
+                .unwrap_or_default();
+            let msg = parts.join(" | ");
+            if !msg.is_empty() {
+                log_line(ctx, &format!("renderer: {}", msg.chars().take(1600).collect::<String>()));
             }
             Value::Null
         }

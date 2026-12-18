@@ -66,6 +66,7 @@
     [/^Removed from (.+)$/, (x) => `Удалено из «${x.replace(/^"|"$/g, '')}»`],
     [/^Saved to (.+)$/, (x) => `Сохранено в ${x}`],
     [/^Importing (.+)\.\.\. \((\d+)\/(\d+)\)$/, (name, a, b) => `Импорт «${name}»… (${a}/${b})`],
+    [/^Downloading (yt-dlp|ffmpeg|tools) (\d+)%$/i, (tool, pct) => `Загрузка ${tool.toLowerCase() === 'tools' ? 'компонентов' : tool}: ${pct}%`],
     [/^Downloading (.+)$/, (x) => `Загрузка: ${x}`],
     [/^Preparing (.+)\.\.\.$/, (x) => `Подготовка ${x}…`],
     [/^Encoding (.+)\.\.\.$/, (x) => `Кодирование ${x}…`],
@@ -128,6 +129,8 @@
     [/^Add (.+) to (.+)$/, (a, b) => `Добавить «${a}» в «${b}»`, true],
     [/^Similar to (.+)$/, (a) => `Похоже на ${a}`],
     [/^Reassigned from "(.+)"$/, (a) => `Переназначено с «${translate(a) || a}»`],
+    [/^Overlay mode \(click-through, (.+)\)$/, (k) => `Оверлей: поверх всех окон, клики проходят насквозь (${k} — выход)`],
+    [/^Always-on-top click-through widget \((.+)\)$/, (k) => `Виджет поверх всех окон с пропуском кликов (${k})`],
   ];
 
   let prefixes = null;

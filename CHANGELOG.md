@@ -1,3 +1,25 @@
+# Jeem 0.7.0
+
+## Multi-monitor, floating disc overlay & custom overlay shortcuts
+
+- Added multi-monitor and per-monitor DPI support for the main window, mini-player, and player overlay: exiting overlay or mini-player restores the window onto the active monitor (including maximized state, taskbar `work_area` bounds, per-monitor `byMonitor` position memory, `Win+Shift+Left/Right` tracking, and automatic HiDPI canvas redraws).
+- Made **Cover only** overlay mode a borderless floating spinning disc using per-pixel WebView2 and DWM DirectComposition transparency without the dark square card, Windows 11 border, or rectangular drop shadow while keeping click-through (`WS_EX_LAYERED | WS_EX_TRANSPARENT`).
+- Added rebindable **Player Overlay** shortcuts in both **In-app** (`O` by default) and **Global (background)** (`Ctrl + Alt + J` by default, always active so click-through overlay can always be toggled) with live shortcut badge updates across settings, tooltips, and the system tray menu.
+
+## Lightweight installer, component manager & window controls
+
+- Removed bundled stale `externalBin` sidecars from the installer (reducing installer size back from ~56 MB to ~4.4 MB) so fresh `yt-dlp` and `ffmpeg` binaries are automatically downloaded and auto-updated in `%LOCALAPPDATA%\com.jeem.app\tools`.
+- Reworked **Settings → Files & Cache → Required components** with per-tool status (`yt-dlp` and `ffmpeg`), cold-start retry, PE header verification, manual **Download / Reinstall** (`?force=1`), and an **Open folder** button.
+- Fixed the top-right close (`✕`) button across first-run and upgraded profiles: changed implicit `trayOnClose` fallback to `false`, delegated window controls early in `<head>` with synchronous storage flush, made `welcome.html` font loading non-blocking with a full corner `46×46` hit zone, and fixed non-English `applyI18n` settings recursion.
+
+## Search scrolling, modals & Community
+
+- Upgraded horizontal playlist and album shelves in Search to match Home page scrolling: 1:1 pointer drag with momentum glide, accumulated wheel impulse via `requestAnimationFrame`, `‹ / ›` header navigation arrows, and wheel scrolling from anywhere inside opened search playlists.
+- Fixed the avatar crop and zoom editor opening behind the **Edit Profile** dialog with automatic nested-modal `z-index` stacking and topmost-modal `Esc` / focus handling.
+- Refined sequential `#0`, `#1`, `#2…` friend codes in Community (`jeem.people_code_seq` starting at `0`, clean search placeholder, preserved existing single-character nicknames) and added an owner-only (`#0`) **Jeem Overview** analytics tab.
+
+---
+
 # Jeem 0.6.9
 
 ## Hotfix: Sidebar & player bar UI

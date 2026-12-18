@@ -57,17 +57,64 @@ async function fixture(ranked, lang = 'ru', meCode = 0) {
     setInterval() {},
     document: { getElementById: id => (id === 'view-social' ? root : null) },
     fetch: async (url, options) => {
+      if (String(url).includes('api.github.com/repos/Surse231/jeem/releases')) {
+        calls.push({ action: 'github_releases', args: {} });
+        return {
+          ok: true,
+          json: async () => ([
+            {
+              tag_name: 'v0.6.9',
+              draft: false,
+              published_at: '2026-12-17T22:40:10Z',
+              assets: [
+                { name: 'Jeem_0.6.9_x64-setup.exe', download_count: 14 },
+                { name: 'latest.json', download_count: 35 }
+              ]
+            },
+            {
+              tag_name: 'v0.6.8',
+              draft: false,
+              published_at: '2026-12-16T21:27:29Z',
+              assets: [
+                { name: 'Jeem_0.6.8_x64-setup.exe', download_count: 28 },
+                { name: 'latest.json', download_count: 50 }
+              ]
+            },
+            {
+              tag_name: 'v0.7.0-draft',
+              draft: true,
+              published_at: '2026-12-18T00:00:00Z',
+              assets: [
+                { name: 'Jeem_0.7.0_x64-setup.exe', download_count: 99 }
+              ]
+            }
+          ])
+        };
+      }
       const { action, args } = JSON.parse(options.body);
       calls.push({ action, args });
+      if (action === 'admin') {
+        return {
+          ok: true,
+          json: async () => ({
+            summary: { total: 3, ranked: 1, unranked: 2, shared: 1, active_7d: 3, total_seconds: 3660, total_plays: 42 },
+            users: [
+              { id: 'c1345250-0000-0000-0000-000000000000', code: 0, nick: 'Surse', ranked: true, share_profile: true, seconds: 3660, plays: 42, friends_count: 2, relation: 'self', checkpoint: '2026-12-18T10:00:00Z' },
+              { id: 'a28a6050-0000-0000-0000-000000000000', code: 1, nick: 'л', ranked: false, share_profile: false, seconds: 0, plays: 0, friends_count: 1, relation: 'friend', checkpoint: '2026-12-17T18:00:00Z' },
+              { id: 'af54248e-0000-0000-0000-000000000000', code: 2, nick: 'R0sen', ranked: false, share_profile: false, seconds: 0, plays: 0, friends_count: 1, relation: 'friend', checkpoint: '2026-12-16T12:00:00Z' }
+            ]
+          })
+        };
+      }
       if (action === 'find' || action === 'friends' || action === 'top') {
         return { ok: true, json: async () => ([{ id: 'b28a6050-0000-0000-0000-000000000000', code: 1, nick: 'Friend', relation: 'other', place: 1, seconds: 120, plays: 3 }]) };
       }
-      return { ok: true, json: async () => ({ id: 'a28a6050-0000-0000-0000-000000000000', code: meCode, nick: args.nick || 'Test', ranked }) };
+      return { ok: true, json: async () => ({ id: 'c1345250-0000-0000-0000-000000000000', code: meCode, nick: args.nick || 'Test', ranked }) };
     }
   };
   vm.runInNewContext(source, env);
   await new Promise(resolve => setImmediate(resolve));
-  return { calls, social: window.JeemSocial, listeners, notice, content, headerCode, getCopied: () => copiedText };
+  return { calls, social: window.JeemSocial, listeners, notice, nav, content, headerCode, getCopied: () => copiedText };
 }
 
 test('The cloud receives no listening data before opt-in', async () => {
@@ -93,6 +140,7 @@ test('Sequential userCode renders #0 without falsy fallback, copies #0, and sear
 
   await social.open();
   assert.match(headerCode.innerHTML, /#0<\/b>/);
+  assert.doesNotMatch(content.innerHTML, /\(#0,\s*#1/);
 
   // Copy friend code button copies "#0"
   const feedback = { textContent: '' };
@@ -347,4 +395,46 @@ test('Profile submit blocks prohibited nicknames on client without sending RPC',
   assert.match(errBox.textContent, /зарезервирован/i);
   assert.match(notice.textContent, /зарезервирован/i);
   assert.equal(submitBtn.disabled, false);
+});
+
+test('Owner overview (#0) displays installer downloads and all accounts including unranked, while staying hidden from non-owners', async () => {
+  // 1. Regular user (#1) never sees the admin tab and cannot open it
+  const regular = await fixture(false, 'ru', 1);
+  await regular.social.open();
+  assert.doesNotMatch(regular.nav.innerHTML, /data-id="admin"/);
+  await regular.listeners.click({
+    target: { closest: () => ({ dataset: { action: 'tab', id: 'admin' }, disabled: false }) }
+  });
+  assert.equal(regular.calls.some(c => c.action === 'admin' || c.action === 'github_releases'), false);
+
+  // 2. Owner (#0) sees the "Обзор Jeem" tab, installer downloads (14 + 28 = 42, ignoring drafts & latest.json), and unranked accounts
+  const owner = await fixture(true, 'ru', 0);
+  await owner.social.open();
+  assert.match(owner.nav.innerHTML, /data-id="admin"/);
+
+  await owner.listeners.click({
+    target: { closest: () => ({ dataset: { action: 'tab', id: 'admin' }, disabled: false }) }
+  });
+  assert.equal(owner.calls.some(c => c.action === 'admin'), true);
+  assert.equal(owner.calls.some(c => c.action === 'github_releases'), true);
+  assert.match(owner.content.innerHTML, /<strong>42<\/strong>/, 'Should sum 14 + 28 installer downloads');
+  assert.match(owner.content.innerHTML, /v0\.6\.9: 14 скач\./);
+  assert.match(owner.content.innerHTML, /<strong>л<\/strong>/);
+  assert.match(owner.content.innerHTML, /<strong>R0sen<\/strong>/);
+  assert.match(owner.content.innerHTML, /Вне рейтинга/);
+
+  // Filter strictly to unranked accounts
+  await owner.listeners.click({
+    target: { closest: () => ({ dataset: { action: 'admin-filter', id: 'unranked' }, disabled: false }) }
+  });
+  assert.doesNotMatch(owner.content.innerHTML, /<strong>Surse<\/strong>/);
+  assert.match(owner.content.innerHTML, /<strong>л<\/strong>/);
+  assert.match(owner.content.innerHTML, /<strong>R0sen<\/strong>/);
+
+  // Expand per-version GitHub download breakdown
+  await owner.listeners.click({
+    target: { closest: () => ({ dataset: { action: 'admin-releases', id: '' }, disabled: false }) }
+  });
+  assert.match(owner.content.innerHTML, /<strong>v0\.6\.8<\/strong>/);
+  assert.match(owner.content.innerHTML, /28 скач\./);
 });

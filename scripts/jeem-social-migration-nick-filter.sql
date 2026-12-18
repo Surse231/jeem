@@ -361,9 +361,10 @@ revoke all on function jeem.showcase_node_safe(jsonb, text, integer) from public
 revoke all on function jeem.clean_showcase(jsonb) from public;
 
 -- ============================================================================
--- 2. Sequential user codes (#0 for owner a28a6050..., #1, #2, ... for everyone else)
+-- 2. Sequential friend codes (#0 for owner c1345250..., #1 for "л" a28a6050..., +1 for each account)
 -- ============================================================================
-create sequence if not exists jeem.people_code_seq as bigint minvalue 1 start with 1;
+create sequence if not exists jeem.people_code_seq as bigint minvalue 0 start with 0;
+alter sequence jeem.people_code_seq minvalue 0;
 revoke all on sequence jeem.people_code_seq from public, anon, authenticated;
 
 alter table jeem.people drop constraint if exists people_nick_check;
@@ -382,23 +383,44 @@ alter table jeem.people
 do $$
 declare
   owner_uuid uuid;
+  second_uuid uuid;
   max_pos bigint;
 begin
   select id into owner_uuid
   from jeem.people
+  where id::text like 'c1345250%'
+  order by checkpoint asc, id asc
+  limit 1;
+
+  select id into second_uuid
+  from jeem.people
   where id::text like 'a28a6050%'
+    and (owner_uuid is null or id <> owner_uuid)
   order by checkpoint asc, id asc
   limit 1;
 
   if owner_uuid is not null then
     update jeem.people set code = null where code = 0 and id <> owner_uuid;
-    update jeem.people set code = 0 where id = owner_uuid and code is distinct from 0;
+    if exists (select 1 from jeem.people where id = owner_uuid and code is distinct from 0) then
+      update jeem.people set code = null where id = owner_uuid;
+      update jeem.people set code = 0 where id = owner_uuid;
+    end if;
   end if;
 
-  select coalesce(max(code) filter (where code > 0), 0) into max_pos from jeem.people;
+  if second_uuid is not null then
+    update jeem.people set code = null where code = 1 and id <> second_uuid;
+    if exists (select 1 from jeem.people where id = second_uuid and code is distinct from 1) then
+      update jeem.people set code = null where id = second_uuid;
+      update jeem.people set code = 1 where id = second_uuid;
+    end if;
+  end if;
+
+  select coalesce(max(code) filter (where code >= 0), -1) into max_pos from jeem.people;
 
   with numbered as (
-    select id, max_pos + row_number() over (order by checkpoint asc, id asc) as next_code
+    select id, (max_pos + row_number() over (
+      order by (id::text like 'af54248e%') desc, checkpoint asc, id asc
+    )) as next_code
     from jeem.people
     where code is null
   )
@@ -407,9 +429,9 @@ begin
   from numbered n
   where p.id = n.id;
 
-  select max(code) filter (where code > 0) into max_pos from jeem.people;
+  select max(code) into max_pos from jeem.people;
   if max_pos is null then
-    perform pg_catalog.setval('jeem.people_code_seq', 1, false);
+    perform pg_catalog.setval('jeem.people_code_seq', 0, false);
   else
     perform pg_catalog.setval('jeem.people_code_seq', max_pos, true);
   end if;
@@ -456,17 +478,22 @@ create index if not exists months_period_top on jeem.months(period, seconds desc
 update jeem.people
 set nick = jeem.clean_nick(nick)
 where nick is distinct from jeem.clean_nick(nick)
-  and jeem.nick_issue(jeem.clean_nick(nick)) is null;
+  and (
+    jeem.nick_issue(jeem.clean_nick(nick)) is null
+    or jeem.clean_nick(nick) ~ '^[[:alnum:]А-Яа-яЁёІіЇїЄєҐґЎў\u00c0-\u024f\u0400-\u052f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]$'
+  );
 
 update jeem.people
 set nick = 'User #' || code::text
 where nick <> ('User #' || code::text)
+  and not (nick = jeem.clean_nick(nick) and nick ~ '^[[:alnum:]А-Яа-яЁёІіЇїЄєҐґЎў\u00c0-\u024f\u0400-\u052f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]$')
   and (jeem.nick_issue(nick) is not null or nick ~ '^User #[0-9a-f]{8}$');
 
 alter table jeem.people
   add constraint people_nick_valid
   check (
     nick = ('User #' || code::text)
+    or (nick = jeem.clean_nick(nick) and nick ~ '^[[:alnum:]А-Яа-яЁёІіЇїЄєҐґЎў\u00c0-\u024f\u0400-\u052f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]$')
     or (nick = jeem.clean_nick(nick) and jeem.nick_issue(nick) is null)
   );
 
@@ -518,8 +545,10 @@ begin
 
   if action='profile' then
     cleaned_nick := jeem.clean_nick(coalesce(args->>'nick', me.nick));
-    issue := jeem.nick_issue(cleaned_nick);
-    if issue is not null then raise exception '%', issue; end if;
+    if cleaned_nick is distinct from me.nick then
+      issue := jeem.nick_issue(cleaned_nick);
+      if issue is not null then raise exception '%', issue; end if;
+    end if;
     update jeem.people set
       nick=cleaned_nick,
       avatar=coalesce(args->>'avatar',avatar),
@@ -665,7 +694,7 @@ begin
         select p.id,p.code,p.nick,p.avatar,case when l.accepted then 'friend' when l.sender=me.id then 'sent'
           when l.recipient=me.id then 'incoming' else 'other' end relation
         from jeem.people p left join jeem.links l on (l.sender=p.id and l.recipient=me.id) or (l.recipient=p.id and l.sender=me.id)
-        where p.id<>me.id and (strpos(lower(p.nick),lower(q))>0 or strpos(lower(p.nick),q_clean)>0 or starts_with(p.id::text,q_clean))
+        where p.id<>me.id and (strpos(lower(p.nick),lower(q))>0 or strpos(lower(p.nick),q_clean)>0)
         order by p.nick, p.code
         limit 20
       ) v;
@@ -687,6 +716,67 @@ begin
     peer := (args->>'peer')::uuid;
     if peer is null then raise exception 'invalid'; end if;
     delete from jeem.links where (sender=me.id and recipient=peer) or (sender=peer and recipient=me.id);
+
+  elsif action='admin' then
+    if me.code is distinct from 0 then raise exception 'forbidden'; end if;
+    return jsonb_build_object(
+      'summary', (
+        select jsonb_build_object(
+          'total', count(*),
+          'ranked', count(*) filter (where p.ranked),
+          'unranked', count(*) filter (where not p.ranked),
+          'shared', count(*) filter (where p.share_profile),
+          'active_7d', count(*) filter (where p.checkpoint > now() - interval '7 days'),
+          'total_seconds', coalesce(sum(p.seconds) filter (where p.ranked), 0),
+          'total_plays', coalesce(sum(p.plays) filter (where p.ranked), 0)
+        )
+        from jeem.people p
+      ),
+      'users', coalesce((
+        select jsonb_agg(v order by v.code asc)
+        from (
+          select
+            p.id,
+            p.code,
+            p.nick,
+            p.avatar,
+            p.ranked,
+            p.share_profile,
+            p.seconds,
+            p.plays,
+            p.checkpoint,
+            coalesce(fc.cnt, 0) as friends_count,
+            case
+              when p.id = me.id then 'self'
+              when l.accepted then 'friend'
+              when l.sender = me.id then 'sent'
+              when l.recipient = me.id then 'incoming'
+              else 'other'
+            end as relation
+          from jeem.people p
+          left join jeem.links l
+            on (l.sender = p.id and l.recipient = me.id)
+            or (l.recipient = p.id and l.sender = me.id)
+          left join (
+            select u.person, count(*)::bigint as cnt
+            from (
+              select sender as person from jeem.links where accepted
+              union all
+              select recipient as person from jeem.links where accepted
+            ) u
+            group by u.person
+          ) fc on fc.person = p.id
+          where (
+            coalesce(args->>'filter', 'all') = 'all'
+            or (args->>'filter' = 'ranked' and p.ranked)
+            or (args->>'filter' = 'unranked' and not p.ranked)
+          )
+          order by p.code asc
+          limit least(500, greatest(1, coalesce((args->>'limit')::integer, 250)))
+          offset greatest(0, coalesce((args->>'offset')::integer, 0))
+        ) v
+      ), '[]'::jsonb)
+    );
 
   else raise exception 'invalid'; end if;
   return coalesce(result,'[]'::jsonb);
