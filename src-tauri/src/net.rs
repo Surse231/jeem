@@ -450,15 +450,20 @@ pub fn configure_proxy(ctx: &Ctx, enabled: bool, raw_url: &str) -> Value {
     } else {
         None
     };
+    let previous = ctx.client.active_proxy();
+    if previous.as_deref() == target && shell::get(ctx, "proxyEnabled").as_bool().unwrap_or(false) == target.is_some() {
+        return json!({ "success": true, "enabled": target.is_some() });
+    }
     match ctx.client.apply_proxy(target) {
         Ok(()) => {
+            if !shell::set_many(ctx, [
+                ("proxyEnabled", json!(target.is_some())),
+                ("proxyUrl", json!(target.unwrap_or_default())),
+            ]) {
+                let _ = ctx.client.apply_proxy(previous.as_deref());
+                return json!({ "success": false, "error": "Could not save proxy settings" });
+            }
             ctx.stream_cache.lock().unwrap().clear();
-            shell::set(ctx, "proxyEnabled", json!(target.is_some()));
-            let stored = match target {
-                Some(u) if !u.is_empty() => identity::seal_str(u).unwrap_or_else(|| u.to_string()),
-                _ => String::new(),
-            };
-            shell::set(ctx, "proxyUrl", json!(stored));
             json!({ "success": true, "enabled": target.is_some() })
         }
         Err(e) => json!({ "success": false, "error": e }),
@@ -469,13 +474,6 @@ pub fn restore_saved_proxy(ctx: &Ctx) {
     let enabled = shell::get(ctx, "proxyEnabled").as_bool().unwrap_or(false);
     let raw_saved = shell::get(ctx, "proxyUrl").as_str().unwrap_or("").trim().to_string();
     let url = identity::open_str(&raw_saved).unwrap_or_default();
-    if !raw_saved.is_empty()
-        && !raw_saved.starts_with("dpapi:")
-        && !url.is_empty()
-        && let Some(sealed) = identity::seal_str(&url)
-    {
-        shell::set(ctx, "proxyUrl", json!(sealed));
-    }
     if enabled && !url.is_empty() {
         let _ = ctx.client.apply_proxy(Some(&url));
     }

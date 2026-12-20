@@ -221,13 +221,55 @@
   };
   document.addEventListener('visibilitychange', () => notifyVisibility(!document.hidden));
 
+  let storageGeneration = 0;
+  let storageRevision = 0;
+  function storageInitSync() {
+    const result = sync('storageInitSync');
+    storageGeneration = result?.generation || 0;
+    storageRevision = 0;
+    return result?.data ?? null;
+  }
+  function storageArgs(data) {
+    if (!storageGeneration) storageInitSync();
+    return [data, storageGeneration, ++storageRevision];
+  }
+
+  let closing = false;
+  async function requestClose(quit = false) {
+    if (closing) return;
+    closing = true;
+    try {
+      let saved = false;
+      try {
+        window.__jeemSnapshotPlayback?.();
+        saved = window.__jeemFlushStorageSync?.() !== false;
+      } catch (_) {}
+      if (!saved) {
+        await call('showWindow');
+        const ru = document.documentElement.lang === 'ru' || localStorage.getItem('jeem_ui_lang') === 'ru';
+        const title = ru ? 'Изменения не сохранены' : 'Changes not saved';
+        const message = ru ? 'Не удалось записать профиль. Закрыть Jeem и потерять последние изменения?' :
+          'Jeem could not save your profile. Close and lose the latest changes?';
+        const confirmLabel = ru ? 'Закрыть без сохранения' : 'Close without saving';
+        const confirmed = window.confirmChain
+          ? await window.confirmChain({ title, message, confirmLabel, seconds: 1 })
+          : window.confirm(message);
+        if (!confirmed) return;
+      }
+      return await call('closeWindow', [quit]);
+    } finally {
+      closing = false;
+    }
+  }
+
   const own = {
     isWindows: true,
     platform: 'win32',
     serverToken: '',
     getServerPort: async () => Number(location.port),
-    storageInitSync: () => sync('storageInitSync'),
-    storageSaveSync: (data) => sync('storageSaveSync', [data]),
+    storageInitSync,
+    storageSaveSync: (data) => sync('storageSaveSync', storageArgs(data)),
+    storageSaveBatch: (data) => call('storageSaveBatch', storageArgs(data)),
     setZoomFactor: (f) => {
       const n = Number(f);
       zoom = Number.isFinite(n) && n > 0 ? Math.min(3, Math.max(0.5, n)) : 1;
@@ -237,12 +279,7 @@
     clearWebFrameCache: () => call('trimWebviewMemory'),
     minimizeWindow: () => call('minimizeWindow'),
     maximizeWindow: () => call('maximizeWindow'),
-    closeWindow: () => {
-      try {
-        if (typeof window.__jeemFlushStorageSync === 'function') window.__jeemFlushStorageSync();
-      } catch (_) {}
-      return call('closeWindow');
-    },
+    closeWindow: () => requestClose(),
     onWindowVisibility: (cb) => {
       if (typeof cb !== 'function') return () => {};
       visibilityCallbacks.push(cb);
@@ -258,6 +295,10 @@
   };
 
   window.__jeemEmit = (name, data) => {
+    if (name === 'onBeforeClose') {
+      requestClose(data === 'quit');
+      return;
+    }
     if (name === 'onWindowVisibility') {
       notifyVisibility(data);
       return;

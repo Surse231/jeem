@@ -15,26 +15,32 @@ pub fn dir(ctx: &Ctx) -> PathBuf {
     d
 }
 
-fn load(ctx: &Ctx) -> Map<String, Value> {
-    std::fs::read_to_string(dir(ctx).join("index.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+fn load(ctx: &Ctx) -> std::io::Result<Map<String, Value>> {
+    match std::fs::read(dir(ctx).join("index.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(e) => Err(e),
+    }
 }
 
-fn save(ctx: &Ctx, idx: &Map<String, Value>) {
-    let _ = crate::atomic_write(
-        &dir(ctx).join("index.json"),
-        Value::Object(idx.clone()).to_string().as_bytes(),
-    );
+fn save(ctx: &Ctx, idx: &Map<String, Value>) -> std::io::Result<()> {
+    let data = serde_json::to_vec(idx).map_err(std::io::Error::other)?;
+    crate::atomic_write(&dir(ctx).join("index.json"), &data)
+}
+
+fn index_error() -> Value {
+    json!({ "success": false, "error": "Could not read or save the library index" })
 }
 
 fn valid_file(f: &str) -> bool {
     // local_<12 hex>.<ext>
     let Some(rest) = f.strip_prefix("local_") else { return false };
     let Some((id, ext)) = rest.split_once('.') else { return false };
-    id.len() == 12 && id.chars().all(|c| c.is_ascii_hexdigit()) && !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    id.len() == 12 && id.chars().all(|c| c.is_ascii_hexdigit()) && EXTS.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+fn belongs_to(id: &str, file: &str) -> bool {
+    valid_file(file) && file.split_once('.').is_some_and(|(stem, _)| stem == id)
 }
 
 fn short_hash(s: &str) -> String {
@@ -85,13 +91,13 @@ pub async fn import_files(ctx: &Arc<Ctx>) -> Value {
 
 pub fn add(ctx: &Ctx, body: &Value) -> Value {
     let _lock = ctx.library_lock.lock().unwrap();
-    let mut idx = load(ctx);
+    let Ok(mut idx) = load(ctx) else { return index_error() };
     let d = dir(ctx);
     let mut count = 0;
-    for item in body.get("items").and_then(Value::as_array).cloned().unwrap_or_default() {
+    for item in body.get("items").and_then(Value::as_array).into_iter().flatten() {
         let id = item.get("id").and_then(Value::as_str).unwrap_or("");
         let file = item.get("file").and_then(Value::as_str).unwrap_or("");
-        if id.is_empty() || !valid_file(file) || !d.join(file).exists() {
+        if !belongs_to(id, file) || !d.join(file).symlink_metadata().is_ok_and(|m| m.is_file()) {
             continue;
         }
         let raw = item.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
@@ -106,17 +112,25 @@ pub fn add(ctx: &Ctx, body: &Value) -> Value {
         idx.insert(id.to_string(), json!({ "id": id, "file": file, "ext": ext, "title": title, "artist": artist, "duration": 0, "addedAt": now }));
         count += 1;
     }
-    save(ctx, &idx);
+    if count > 0 && save(ctx, &idx).is_err() {
+        return index_error();
+    }
     json!({ "success": true, "count": count })
 }
 
 pub fn update(ctx: &Ctx, body: &Value) -> Value {
     let _lock = ctx.library_lock.lock().unwrap();
-    let mut idx = load(ctx);
+    let Ok(mut idx) = load(ctx) else { return index_error() };
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-    if let (Some(item), Some(dur)) = (idx.get_mut(id), body.get("duration").and_then(Value::as_f64)) {
-        item["duration"] = json!(dur);
-        save(ctx, &idx);
+    let Some(item) = idx.get_mut(id).and_then(Value::as_object_mut) else { return json!({ "success": false }) };
+    let Some(dur) = body.get("duration").and_then(Value::as_f64).filter(|&d| d >= 0.0) else {
+        return json!({ "success": false });
+    };
+    if item.get("duration").and_then(Value::as_f64) != Some(dur) {
+        item.insert("duration".into(), json!(dur));
+        if save(ctx, &idx).is_err() {
+            return index_error();
+        }
     }
     json!({ "success": true })
 }
@@ -124,7 +138,8 @@ pub fn update(ctx: &Ctx, body: &Value) -> Value {
 pub fn list(ctx: &Ctx) -> Value {
     let items: Vec<Value> = {
         let _lock = ctx.library_lock.lock().unwrap();
-        load(ctx).into_values().collect()
+        let Ok(idx) = load(ctx) else { return index_error() };
+        idx.into_values().collect()
     };
     let mut items = items;
     items.sort_by_key(|i| std::cmp::Reverse(i.get("addedAt").and_then(Value::as_u64).unwrap_or(0)));
@@ -143,39 +158,71 @@ pub fn list(ctx: &Ctx) -> Value {
 
 pub fn file_path(ctx: &Ctx, id: &str) -> Option<PathBuf> {
     let _lock = ctx.library_lock.lock().unwrap();
-    let idx = load(ctx);
-    let file = idx.get(id)?.get("file")?.as_str()?.to_string();
-    if !valid_file(&file) {
+    let idx = load(ctx).ok()?;
+    let file = idx.get(id)?.get("file")?.as_str()?;
+    if !belongs_to(id, file) {
         return None;
     }
     let p = dir(ctx).join(file);
-    p.is_file().then_some(p)
+    p.symlink_metadata().is_ok_and(|m| m.is_file()).then_some(p)
 }
 
 pub fn remove(ctx: &Ctx, body: &Value, query_id: &str) -> Value {
     let _lock = ctx.library_lock.lock().unwrap();
-    let mut idx = load(ctx);
+    let Ok(mut idx) = load(ctx) else { return index_error() };
     let d = dir(ctx);
-    let kill = |idx: &mut Map<String, Value>, id: &str| {
-        if let Some(item) = idx.remove(id)
-            && let Some(f) = item.get("file").and_then(Value::as_str)
-        {
-            let _ = std::fs::remove_file(d.join(f));
-        }
-    };
-    if body.get("clearAll").and_then(Value::as_bool) == Some(true) {
-        let ids: Vec<String> = idx.keys().cloned().collect();
-        for id in ids {
-            kill(&mut idx, &id);
-        }
+    let ids: Vec<String> = if body.get("clearAll").and_then(Value::as_bool) == Some(true) {
+        idx.keys().cloned().collect()
     } else if let Some(ids) = body.get("ids").and_then(Value::as_array) {
-        for id in ids.iter().filter_map(Value::as_str) {
-            kill(&mut idx, id);
-        }
+        ids.iter().filter_map(Value::as_str).map(String::from).collect()
     } else {
-        let id = body.get("id").and_then(Value::as_str).unwrap_or(query_id).to_string();
-        kill(&mut idx, &id);
+        vec![body.get("id").and_then(Value::as_str).unwrap_or(query_id).to_string()]
+    };
+    let mut failed = Vec::new();
+    let mut pending = Vec::new();
+    for id in ids {
+        let Some(item) = idx.get(&id) else { continue };
+        let file = item.get("file").and_then(Value::as_str).unwrap_or("");
+        if !belongs_to(&id, file) {
+            failed.push(id);
+            continue;
+        }
+        let path = d.join(file);
+        if let Some(item) = idx.remove(&id) {
+            pending.push((id, path, item));
+        }
     }
-    save(ctx, &idx);
-    json!({ "success": true })
+    // Keep files intact if the index cannot be committed.
+    if !pending.is_empty() && save(ctx, &idx).is_err() {
+        return index_error();
+    }
+    let mut restored = false;
+    for (id, path, item) in pending {
+        if let Err(e) = std::fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            failed.push(id.clone());
+            idx.insert(id, item);
+            restored = true;
+        }
+    }
+    if restored && save(ctx, &idx).is_err() {
+        return index_error();
+    }
+    json!({ "success": failed.is_empty(), "failed": failed })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::belongs_to;
+
+    #[test]
+    fn library_operations_require_the_matching_audio_file() {
+        let id = "local_aa0011223344";
+        assert!(belongs_to(id, "local_aa0011223344.wav"));
+        assert!(!belongs_to(id, "local_bb0011223344.wav"));
+        assert!(!belongs_to(id, "local_aa0011223344.json"));
+        assert!(!belongs_to(id, "folder/local_aa0011223344.wav"));
+        assert!(!belongs_to(id, "local_aa0011223344.wav.tmp"));
+    }
 }

@@ -1058,6 +1058,9 @@
     const ctx = canvas.getContext('2d');
     const intro = canvas.parentElement;
     let active = false, frame, last = 0, phase = 0, pulse = 0, gradient, palette;
+    const audio = document.getElementById?.('native-audio');
+    const settings = document.getElementById?.('view-settings');
+    let delay = 0, idleAt = 0, wasAnimating = false;
     let pointer = null, pointerX = .5, pointerY = .5, strength = 0, targetStrength = 0;
     const HOLD_MS = 320;
     let holdTimer = 0, holdId = null, holdTriggered = false, holding = false, holdBoost = 0;
@@ -1165,10 +1168,12 @@
       const edgeY = Math.min(1, Math.min(rawY, 1 - rawY) * 5 + .4);
       pointer = {x,y:rawY};
       targetStrength = Math.max(0, Math.min(1, zone * edgeY));
+      wake();
     }
     function clearPointer() {
       pointer = null;
       targetStrength = 0;
+      if (strength > .001 && canAnimate()) wake();
     }
     const LINES = 28;
     const STEPS = 72;
@@ -1190,7 +1195,7 @@
       if (!active || reduced()) return false;
       if (document.hidden || window.__jeemWindowVisible === false) return false;
       const cl = document.body.classList;
-      if (cl.contains('hidden-window') || cl.contains('perf') || cl.contains('unfocused') || cl.contains('tv-karaoke-open') || cl.contains('tvk-open')) return false;
+      if (settings?.classList?.contains('active') || cl.contains('mini') || cl.contains('hidden-window') || cl.contains('perf') || cl.contains('unfocused') || cl.contains('tv-karaoke-open') || cl.contains('tvk-open')) return false;
       return true;
     }
     function resize() {
@@ -1199,7 +1204,10 @@
       const width = Math.round(canvas.clientWidth * ratio);
       const height = Math.round(canvas.clientHeight * ratio);
       const key = [width,height,style.color,style.outlineColor,reduced()].join('|');
-      if (key === palette) return;
+      if (key === palette) {
+        if (canAnimate() !== wasAnimating) run();
+        return;
+      }
       palette = key;
       canvas.width = width;
       canvas.height = height;
@@ -1211,14 +1219,28 @@
       root.querySelectorAll('.hw-scroll').forEach(row => row._sync?.());
       run();
     }
+    function queueFrame() {
+      delay = 0;
+      frame = requestAnimationFrame(draw);
+    }
+    function wake() {
+      idleAt = performance.now() + 2200;
+      if (!frame && gradient && canAnimate()) {
+        clearTimeout(delay);
+        queueFrame();
+      }
+    }
     function draw(ms) {
+      frame = 0;
       if (!active) return;
       const w = canvas.width, h = canvas.height;
       const animate = canAnimate();
-      if (animate) frame = requestAnimationFrame(draw);
-      const isPlaying = !!(bridge()?.getState?.().isPlaying);
-      const minStep = pointer || strength > .01 || holding || holdBoost > .01 ? 16 : (isPlaying ? 42 : 66);
-      if (last && ms - last < minStep) return;
+      const isPlaying = audio ? !audio.paused : !!bridge()?.getState?.().isPlaying;
+      const interacting = holding || holdBoost > .01 || (pointer ? ms < idleAt - 1750 : strength > .01);
+      if (animate && (isPlaying || interacting || ms < idleAt)) {
+        const minStep = interacting ? 16 : (isPlaying ? 42 : 66);
+        delay = setTimeout(queueFrame, minStep - 5);
+      }
       const elapsed = last ? Math.min(80, ms - last) : 16;
       if (animate) phase += elapsed*.00077;
       last = ms;
@@ -1277,12 +1299,14 @@
       }
     }
     function run() {
+      clearTimeout(delay);
       cancelAnimationFrame(frame);
-      frame = 0;
+      delay = frame = 0;
+      wasAnimating = canAnimate();
       if (active && gradient && canvas.width > 0 && canvas.height > 0) {
         last = 0;
-        if (canAnimate()) {
-          frame = requestAnimationFrame(draw);
+        if (wasAnimating) {
+          wake();
         } else if (!document.hidden && window.__jeemWindowVisible !== false && !document.body.classList.contains('hidden-window')) {
           draw(performance.now());
         }
@@ -1294,6 +1318,9 @@
     size.observe(canvas);
     const theme=new MutationObserver(resize);
     for (const node of [document.body,document.documentElement]) theme.observe(node,{attributes:true,attributeFilter:['class','style','data-ui-style','data-theme']});
+    if (settings) theme.observe(settings,{attributes:true,attributeFilter:['class']});
+    audio?.addEventListener?.('play',wake);
+    audio?.addEventListener?.('pause',wake);
     const unsubVis = window.electronAPI?.onWindowVisibility?.(run);
     document.addEventListener('visibilitychange',run);
     window.addEventListener('focus',run);
@@ -1305,6 +1332,7 @@
     intro.addEventListener('pointercancel',clearPointer);
     stopCanvas=()=>{
       cancelHold();
+      clearTimeout(delay);
       cancelAnimationFrame(frame);
       observer.disconnect(); size.disconnect(); theme.disconnect();
       if (typeof unsubVis === 'function') unsubVis();
@@ -1312,6 +1340,8 @@
       window.removeEventListener('focus',run);
       window.removeEventListener('blur',run);
       motion.removeEventListener('change',run);
+      audio?.removeEventListener?.('play',wake);
+      audio?.removeEventListener?.('pause',wake);
       intro.removeEventListener('pointerdown',onHoldStart);
       intro.removeEventListener('pointermove',movePointer);
       intro.removeEventListener('pointerleave',clearPointer);

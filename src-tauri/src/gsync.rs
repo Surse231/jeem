@@ -29,14 +29,6 @@ fn random_b64(n: usize) -> String {
     URL_SAFE_NO_PAD.encode(crate::random_bytes(n))
 }
 
-fn seal_or_plain(s: &str) -> String {
-    if s.is_empty() {
-        String::new()
-    } else {
-        identity::seal_str(s).unwrap_or_else(|| s.to_string())
-    }
-}
-
 fn client(ctx: &Ctx) -> Option<(String, String)> {
     let pick = |env: &str, built: Option<&'static str>, key: &str| -> Option<String> {
         std::env::var(env)
@@ -102,44 +94,7 @@ fn read_tokens(ctx: &Ctx) -> (Value, String, String, u64) {
     let access = identity::open_str(raw_access).unwrap_or_default();
     let refresh = identity::open_str(raw_refresh).unwrap_or_default();
 
-    let needs_upgrade = (!access.is_empty() && !raw_access.starts_with("dpapi:"))
-        || (!refresh.is_empty() && !raw_refresh.starts_with("dpapi:"));
-    if needs_upgrade && identity::seal_str("probe").is_some() {
-        let mut updated = if auth.is_object() { auth.clone() } else { json!({}) };
-        if !access.is_empty() {
-            updated["accessToken"] = json!(seal_or_plain(&access));
-        }
-        if !refresh.is_empty() {
-            updated["refreshToken"] = json!(seal_or_plain(&refresh));
-        }
-        shell::set(ctx, "gsyncAuth", updated.clone());
-        return (updated, access, refresh, expires_at);
-    }
     (auth, access, refresh, expires_at)
-}
-
-fn save_tokens(ctx: &Ctx, data: &Value) {
-    let mut auth = shell::get(ctx, "gsyncAuth");
-    if !auth.is_object() {
-        auth = json!({});
-    }
-    if let Some(acc) = data.get("access_token").and_then(Value::as_str) {
-        auth["accessToken"] = json!(seal_or_plain(acc));
-    }
-    auth["expiresAt"] = json!(
-        now_ms()
-            + data
-                .get("expires_in")
-                .and_then(Value::as_u64)
-                .unwrap_or(3600)
-                * 1000
-    );
-    if let Some(r) = data.get("refresh_token").and_then(Value::as_str)
-        && !r.is_empty()
-    {
-        auth["refreshToken"] = json!(seal_or_plain(r));
-    }
-    shell::set(ctx, "gsyncAuth", auth);
 }
 
 async fn save_profile(ctx: &Ctx, access: &str) {
@@ -273,7 +228,11 @@ pub async fn callback(ctx: &Ctx, q: &HashMap<String, String>) -> (u16, String) {
         }
         Ok(data) if data.get("refresh_token").is_some() => {
             let access = data["access_token"].as_str().unwrap_or("").to_string();
-            save_tokens(ctx, &data);
+            let _guard = ctx.oauth_refresh_lock.lock().await;
+            if !crate::google::save_tokens(ctx, "gsyncAuth", &data, true) {
+                finish(Err("Could not save Google sign-in on this device".into()));
+                return (500, page("Sign-in could not be saved. Return to Jeem."));
+            }
             save_profile(ctx, &access).await;
             finish(Ok(()));
             (
@@ -308,16 +267,24 @@ pub fn status(ctx: &Ctx) -> Value {
 }
 
 pub async fn logout(ctx: &Ctx) -> Value {
-    let (_, _, refresh, _) = read_tokens(ctx);
-    shell::set(ctx, "gsyncAuth", Value::Null);
-    if !refresh.is_empty() {
-        let _ = ctx
-            .client
-            .post("https://oauth2.googleapis.com/revoke")
-            .form(&[("token", refresh.as_str())])
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await;
+    let refresh = {
+        let _sync = ctx.gsync_lock.lock().await;
+        let _guard = ctx.oauth_refresh_lock.lock().await;
+        let (_, _, refresh, _) = read_tokens(ctx);
+        if !shell::set(ctx, "gsyncAuth", Value::Null) {
+            return json!({ "success": false, "error": "Could not sign out on this device" });
+        }
+        refresh
+    };
+    if !refresh.is_empty() && !ctx.client
+        .post("https://oauth2.googleapis.com/revoke")
+        .form(&[("token", refresh.as_str())])
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .is_ok_and(|response| response.status().is_success())
+    {
+        return json!({ "success": true, "warning": "Signed out locally, but Google did not confirm token revocation." });
     }
     json!({ "success": true })
 }
@@ -356,7 +323,9 @@ async fn access_token(ctx: &Ctx) -> Result<String, String> {
             e
         }
     })?;
-    save_tokens(ctx, &data);
+    if !crate::google::save_tokens(ctx, "gsyncAuth", &data, false) {
+        return Err("Could not save Google sign-in on this device".into());
+    }
     Ok(data["access_token"].as_str().unwrap_or("").to_string())
 }
 
@@ -455,7 +424,15 @@ pub async fn pull(ctx: &Ctx) -> Value {
     }
 }
 
-pub async fn push(ctx: &Ctx, data: &str) -> Value {
+fn matches_version(remote: Option<&Remote>, expected: Option<&str>) -> bool {
+    match (remote, expected) {
+        (None, Some("")) => true,
+        (Some(file), Some(version)) => !version.is_empty() && file.modified == version,
+        _ => false,
+    }
+}
+
+pub async fn push(ctx: &Ctx, data: &str, expected: Option<&str>) -> Value {
     if data.trim().is_empty() || serde_json::from_str::<Value>(data).is_err() {
         return json!({ "success": false, "error": "Refusing to upload empty or invalid sync payload" });
     }
@@ -468,6 +445,9 @@ pub async fn push(ctx: &Ctx, data: &str) -> Value {
         Ok(r) => r,
         Err(e) => return json!({ "success": false, "error": e }),
     };
+    if !matches_version(remote.as_ref(), expected) {
+        return json!({ "success": false, "conflict": true, "error": "The cloud copy changed. Sync again to review the changes." });
+    }
     let resp = match remote {
         Some(f) => {
             let url = format!(
@@ -518,5 +498,22 @@ pub async fn push(ctx: &Ctx, data: &str) -> Value {
             "error": format!("Google Drive upload failed (HTTP {})", r.status().as_u16())
         }),
         Err(e) => json!({ "success": false, "error": e.to_string() }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uploads_require_the_version_the_user_reviewed_or_an_empty_cloud() {
+        let file = Remote { id: "file".into(), modified: "new".into() };
+        assert!(matches_version(Some(&file), Some("new")));
+        assert!(matches_version(None, Some("")));
+        assert!(!matches_version(Some(&file), Some("old")));
+        assert!(!matches_version(Some(&file), Some("")));
+        assert!(!matches_version(Some(&file), None));
+        assert!(!matches_version(None, None));
+        assert!(!matches_version(None, Some("old")));
     }
 }

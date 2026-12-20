@@ -29,6 +29,7 @@
   let seconds = 0, plays = 0, sendingStats = false, lastSync = 0;
   let lastShowcaseSync = 0, lastShowcaseSig = '', syncingShowcase = false;
   let syncingMedia = false, lastSyncedMediaSig = '';
+  let pendingMedia = null;
   let pollTimer = 0, pollInFlight = false, lastPollAt = 0;
   let ghCache = { at: 0, data: null };
   let adminState = { summary: null, users: [], gh: null, filter: 'all', search: '', releasesOpen: false };
@@ -495,7 +496,19 @@
 
   async function syncProfileMedia(opts = {}) {
     const { force = false, resetAvatar = false, resetBanner = false, notifyMigration = false } = opts;
-    if (!key || !me || syncingMedia) return false;
+    if (!key || !me) return false;
+    if (syncingMedia) {
+      if (force) {
+        const prev = pendingMedia?.owner === key ? pendingMedia : {};
+        pendingMedia = {
+          owner:key, force:true,
+          resetAvatar: !getLS('jeem_user_avatar') && (prev.resetAvatar || resetAvatar),
+          resetBanner: !getLS('jeem_user_banner') && (prev.resetBanner || resetBanner),
+          notifyMigration: prev.notifyMigration || notifyMigration,
+        };
+      }
+      return false;
+    }
     const rawAv = (getLS('jeem_user_avatar') || '').trim();
     const rawBn = resolveLocalBannerSrc();
     const sig = localMediaSig();
@@ -523,6 +536,7 @@
         lastSyncedMediaSig = sig;
         return false;
       }
+      if (key !== owner || !me) return false;
       const reqArgs = {
         nick: me.nick,
         ...patch,
@@ -563,6 +577,9 @@
       return false;
     } finally {
       syncingMedia = false;
+      const pending = pendingMedia;
+      pendingMedia = null;
+      if (pending && key === pending.owner) await syncProfileMedia(pending);
     }
   }
 
@@ -1223,14 +1240,19 @@
   }
 
   let identityLocked = false;
-  const ready = window.electronAPI.socialIdentity().then(saved=>{
+  const ready = Promise.resolve(window.electronAPI?.socialIdentity?.()).then(saved=>{
     identityLocked = saved === false;
     if(keyPattern.test(saved)) key=saved;
-  });
+  }).catch(()=>{ identityLocked = true; });
   async function open() {
     const stamp = ++generation;
     await ready;
     if (stamp !== generation) return;
+    if (!window.electronAPI?.saveSocialIdentity) {
+      nav.innerHTML = '';
+      content.innerHTML = empty(tr('Откройте приложение Jeem для доступа к профилю.', 'Open the Jeem app to access your profile.'));
+      return;
+    }
     if(identityLocked) {
       if (headerCode) headerCode.innerHTML = '';
       nav.innerHTML='';
@@ -1604,12 +1626,13 @@
   window.addEventListener?.('jeem:profilemediachange', async ev => {
     const k = ev?.detail?.key;
     if ((k !== 'jeem_user_avatar' && k !== 'jeem_user_banner') || !key || !me) return;
+    const changes = ev.detail.changes || { [k]: !!ev.detail.reset };
     lastSyncedMediaSig = '';
     await syncProfileMedia({
       force: true,
-      resetAvatar: Boolean(ev?.detail?.reset && k === 'jeem_user_avatar'),
-      resetBanner: Boolean(ev?.detail?.reset && k === 'jeem_user_banner'),
-      notifyMigration: k === 'jeem_user_banner' && !ev?.detail?.reset
+      resetAvatar: changes.jeem_user_avatar === true,
+      resetBanner: changes.jeem_user_banner === true,
+      notifyMigration: changes.jeem_user_banner === false
     });
   });
   document.getElementById('native-audio')?.addEventListener('pause',flush);

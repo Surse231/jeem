@@ -49,14 +49,6 @@ fn random_b64(n: usize) -> String {
     URL_SAFE_NO_PAD.encode(crate::random_bytes(n))
 }
 
-fn seal_or_plain(s: &str) -> String {
-    if s.is_empty() {
-        String::new()
-    } else {
-        identity::seal_str(s).unwrap_or_else(|| s.to_string())
-    }
-}
-
 fn client(ctx: &Ctx) -> Option<(String, String)> {
     let id = std::env::var("JEEM_GOOGLE_CLIENT_ID")
         .ok()
@@ -116,44 +108,26 @@ fn read_tokens(ctx: &Ctx) -> (String, String, u64) {
     let access = identity::open_str(raw_access).unwrap_or_default();
     let refresh = identity::open_str(raw_refresh).unwrap_or_default();
 
-    // Transparently upgrade legacy plaintext tokens to DPAPI-sealed values.
-    let needs_upgrade = (!access.is_empty() && !raw_access.starts_with("dpapi:"))
-        || (!refresh.is_empty() && !raw_refresh.starts_with("dpapi:"));
-    if needs_upgrade && (identity::seal_str("probe").is_some()) {
-        let mut updated = if auth.is_object() { auth } else { json!({}) };
-        if !access.is_empty() {
-            updated["accessToken"] = json!(seal_or_plain(&access));
-        }
-        if !refresh.is_empty() {
-            updated["refreshToken"] = json!(seal_or_plain(&refresh));
-        }
-        shell::set(ctx, "googleAuth", updated);
-    }
     (access, refresh, expires_at)
 }
 
-fn save_tokens(ctx: &Ctx, data: &Value) {
-    let mut auth = shell::get(ctx, "googleAuth");
+pub(crate) fn save_tokens(ctx: &Ctx, key: &str, data: &Value, fresh: bool) -> bool {
+    let Some(access) = data["access_token"].as_str().filter(|a| !a.is_empty()) else {
+        return false;
+    };
+    let mut auth = if fresh { json!({}) } else { shell::get(ctx, key) };
     if !auth.is_object() {
-        auth = json!({});
+        return false;
     }
-    if let Some(acc) = data.get("access_token").and_then(Value::as_str) {
-        auth["accessToken"] = json!(seal_or_plain(acc));
+    auth["accessToken"] = json!(access);
+    let ttl = data["expires_in"].as_u64().unwrap_or(3600);
+    auth["expiresAt"] = json!(now_ms().saturating_add(ttl.saturating_mul(1000)));
+    if let Some(token) = data["refresh_token"].as_str().filter(|r| !r.is_empty()) {
+        auth["refreshToken"] = json!(token);
+    } else if fresh {
+        return false;
     }
-    auth["expiresAt"] = json!(
-        now_ms()
-            + data
-                .get("expires_in")
-                .and_then(Value::as_u64)
-                .unwrap_or(3600)
-                * 1000
-    );
-    if let Some(r) = data.get("refresh_token").and_then(Value::as_str)
-        && !r.is_empty()
-    {
-        auth["refreshToken"] = json!(seal_or_plain(r));
-    }
-    shell::set(ctx, "googleAuth", auth);
+    shell::set(ctx, key, auth)
 }
 
 pub async fn login(ctx: &Ctx) -> Value {
@@ -241,7 +215,11 @@ pub async fn callback(ctx: &Ctx, q: &HashMap<String, String>) -> (u16, String) {
     ];
     match token_request(ctx, form).await {
         Ok(data) if data.get("refresh_token").is_some() => {
-            save_tokens(ctx, &data);
+            let _guard = ctx.oauth_refresh_lock.lock().await;
+            if !save_tokens(ctx, "googleAuth", &data, true) {
+                finish(Err("Could not save Google sign-in on this device".into()));
+                return (500, page("Sign-in could not be saved. Return to Jeem."));
+            }
             finish(Ok(()));
             (
                 200,
@@ -268,8 +246,14 @@ pub fn status(ctx: &Ctx) -> Value {
 }
 
 pub async fn logout(ctx: &Ctx) -> Value {
-    let (_, refresh, _) = read_tokens(ctx);
-    shell::set(ctx, "googleAuth", Value::Null);
+    let refresh = {
+        let _guard = ctx.oauth_refresh_lock.lock().await;
+        let (_, refresh, _) = read_tokens(ctx);
+        if !shell::set(ctx, "googleAuth", Value::Null) {
+            return json!({ "success": false, "error": "Could not sign out on this device" });
+        }
+        refresh
+    };
     let mut warning = "";
     if !refresh.is_empty() {
         let ok = ctx
@@ -322,7 +306,9 @@ async fn access_token(ctx: &Ctx) -> Result<String, String> {
             e
         }
     })?;
-    save_tokens(ctx, &data);
+    if !save_tokens(ctx, "googleAuth", &data, false) {
+        return Err("Could not save Google sign-in on this device".into());
+    }
     Ok(data["access_token"].as_str().unwrap_or("").to_string())
 }
 

@@ -16,19 +16,22 @@ pub fn dir(ctx: &Ctx) -> PathBuf {
     d
 }
 
-pub fn load_index(dir: &std::path::Path) -> std::collections::HashMap<String, Value> {
-    std::fs::read_to_string(dir.join("index.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+pub fn load_index(dir: &std::path::Path) -> std::io::Result<std::collections::HashMap<String, Value>> {
+    match std::fs::read(dir.join("index.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(e),
+    }
 }
 
-fn save_index(ctx: &Ctx) {
-    let text = {
-        let idx = ctx.cache_index.lock().unwrap();
-        serde_json::to_string(&*idx).unwrap_or_default()
-    };
-    let _ = crate::atomic_write(&dir(ctx).join("index.json"), text.as_bytes());
+fn save_index(ctx: &Ctx) -> bool {
+    if ctx.cache_index_read_only {
+        return false;
+    }
+    // Keep the lock until the write commits to prevent a stale snapshot winning a race.
+    let idx = ctx.cache_index.lock().unwrap();
+    let Ok(bytes) = serde_json::to_vec(&*idx) else { return false };
+    crate::atomic_write(&dir(ctx).join("index.json"), &bytes).is_ok()
 }
 
 pub fn is_windows_reserved_stem(s: &str) -> bool {
@@ -319,28 +322,49 @@ pub fn library(ctx: &Ctx, podcasts: bool) -> Value {
 }
 
 pub fn delete(ctx: &Ctx, id: &str) -> bool {
+    if ctx.cache_index_read_only {
+        return false;
+    }
     let Some((key, path)) = find(ctx, id) else { return false };
-    let ok = std::fs::remove_file(path).is_ok();
+    if is_caching(ctx, &key) || std::fs::remove_file(path).is_err() {
+        return false;
+    }
     ctx.cache_index.lock().unwrap().remove(&key);
-    save_index(ctx);
-    ok
+    save_index(ctx)
 }
 
-pub fn clear(ctx: &Ctx) {
-    let active: std::collections::HashSet<String> =
-        ctx.caching.lock().unwrap().iter().map(|k| safe(k)).collect();
-    if let Ok(rd) = std::fs::read_dir(dir(ctx)) {
-        for e in rd.flatten() {
-            let p = e.path();
-            let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            if p.extension().and_then(|x| x.to_str()) == Some("part") && active.contains(&stem) {
-                continue;
-            }
-            let _ = std::fs::remove_file(p);
+pub fn clear(ctx: &Ctx) -> bool {
+    if ctx.cache_index_read_only {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir(ctx)) else { return false };
+    let mut ok = true;
+    let active = ctx.caching.lock().unwrap();
+    let mut idx = ctx.cache_index.lock().unwrap();
+    let mut removed = std::collections::HashSet::new();
+    let mut failed = std::collections::HashSet::new();
+    for entry in entries {
+        let Ok(entry) = entry else { ok = false; continue };
+        let path = entry.path();
+        let Some((stem, ext)) = path.file_name().and_then(|v| v.to_str()).and_then(|v| v.rsplit_once('.')) else { continue };
+        if !EXTS.contains(&ext) || safe(stem) != stem || active.contains(stem)
+            || idx.get(stem).and_then(|m| m.get("podcast")).and_then(Value::as_bool) == Some(true)
+        {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed.insert(stem.to_string());
+        } else {
+            failed.insert(stem.to_string());
+            ok = false;
         }
     }
-    ctx.cache_index.lock().unwrap().clear();
-    save_index(ctx);
+    for stem in removed.difference(&failed) {
+        idx.remove(stem);
+    }
+    drop(idx);
+    drop(active);
+    save_index(ctx) && ok
 }
 
 fn inactive_part_bytes(ctx: &Ctx) -> u64 {
@@ -364,7 +388,7 @@ fn inactive_part_bytes(ctx: &Ctx) -> u64 {
 /// Size of temporary art / media cache (`thumbnails/` + stale `.part` stream downloads).
 pub fn audio_art_temp_size(ctx: &Ctx) -> u64 {
     let thumb_bytes: u64 = std::fs::read_dir(ctx.data_dir.join("thumbnails"))
-        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
+        .map(|rd| rd.flatten().filter(|e| is_thumbnail(&e.path())).filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
         .unwrap_or(0);
     thumb_bytes + inactive_part_bytes(ctx)
 }
@@ -376,25 +400,42 @@ pub fn temp_web_size(ctx: &Ctx) -> u64 {
         .unwrap_or(0)
 }
 
-pub fn clear_temp_web(ctx: &Ctx) {
-    if let Ok(rd) = std::fs::read_dir(ctx.data_dir.join("thumbnails")) {
-        for e in rd.flatten() {
-            let _ = std::fs::remove_file(e.path());
-        }
+fn is_thumbnail(path: &std::path::Path) -> bool {
+    path.file_name().and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("proxy-")?.strip_suffix(".img"))
+        .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn clear_temp_web(ctx: &Ctx) -> bool {
+    let mut ok = true;
+    match std::fs::read_dir(ctx.data_dir.join("thumbnails")) {
+        Ok(entries) => for entry in entries {
+            let Ok(e) = entry else { ok = false; continue };
+            if is_thumbnail(&e.path()) {
+                ok &= std::fs::remove_file(e.path()).is_ok();
+            }
+        },
+        Err(e) => ok = e.kind() == std::io::ErrorKind::NotFound,
     }
-    let active: std::collections::HashSet<String> =
-        ctx.caching.lock().unwrap().iter().map(|k| safe(k)).collect();
+    let active = ctx.caching.lock().unwrap();
     if let Ok(rd) = std::fs::read_dir(dir(ctx)) {
-        for e in rd.flatten() {
+        for entry in rd {
+            let Ok(e) = entry else { ok = false; continue };
             let p = e.path();
             let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            if p.extension().and_then(|x| x.to_str()) == Some("part") && !active.contains(&stem) {
-                let _ = std::fs::remove_file(p);
+            if p.extension().and_then(|x| x.to_str()) == Some("part") && safe(&stem) == stem && !active.contains(&stem) {
+                ok &= std::fs::remove_file(p).is_ok();
             }
         }
+    } else {
+        ok = false;
     }
+    drop(active);
     let _lock = ctx.cache_file_lock.lock().unwrap();
-    let _ = std::fs::remove_file(ctx.data_dir.join("cache.json"));
+    if let Err(e) = std::fs::remove_file(ctx.data_dir.join("cache.json")) {
+        ok &= e.kind() == std::io::ErrorKind::NotFound;
+    }
+    ok
 }
 
 static THUMB_WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -409,7 +450,7 @@ pub fn prune_thumbnails_if_needed(dir: &std::path::Path, max_bytes: u64) {
     let mut total: u64 = 0;
     for e in rd.flatten() {
         let Ok(meta) = e.metadata() else { continue };
-        if !meta.is_file() {
+        if !meta.is_file() || !is_thumbnail(&e.path()) {
             continue;
         }
         let len = meta.len();
@@ -460,6 +501,14 @@ pub fn analysis_set(ctx: &Ctx, id: &str, analysis: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnail_cleanup_only_matches_completed_jeem_images() {
+        assert!(is_thumbnail(std::path::Path::new("proxy-1234abcd1234abcd.img")));
+        assert!(!is_thumbnail(std::path::Path::new("cover.jpg")));
+        assert!(!is_thumbnail(std::path::Path::new("proxy-1234abcd1234abcd.img.tmp-1-2")));
+        assert!(!is_thumbnail(std::path::Path::new("proxy-123.img")));
+    }
 
     #[test]
     fn key_for_extracts_exact_youtube_ids_and_hashes_other_urls_deterministically() {

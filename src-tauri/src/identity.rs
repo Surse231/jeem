@@ -77,6 +77,50 @@ pub fn open_str(value: &str) -> Option<String> {
     }
 }
 
+// Protect account and proxy credentials together at the settings file boundary.
+pub fn protect_settings(data: &mut Value) -> std::io::Result<bool> {
+    let mut changed = false;
+    for path in [
+        "/googleAuth/accessToken", "/googleAuth/refreshToken",
+        "/gsyncAuth/accessToken", "/gsyncAuth/refreshToken",
+        "/spotifyAuth/refreshToken", "/proxyUrl", "/googleClientSecret",
+    ] {
+        if let Some(value) = data.pointer_mut(path)
+            && !value.is_null()
+        {
+            let raw = value.as_str().ok_or_else(|| std::io::Error::other("invalid account setting"))?;
+            if raw.is_empty() || raw.starts_with(SECRET_PREFIX) {
+                continue;
+            }
+            *value = Value::String(seal_str(raw).ok_or_else(|| std::io::Error::other("could not protect credentials"))?);
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+// The renderer needs these values during use, but the on-disk profile should not expose them.
+const PRIVATE_FIELDS: &[&str] = &[
+    "jeem_lastfm_sk", "jeem_lastfm_apikey", "jeem_lastfm_apisecret", "jeem_deepl_api_key",
+    "jeem_proxy_list", "jeem_owner_profile_backup",
+];
+
+pub fn transform_profile(data: &mut Value, encrypt: bool) -> std::io::Result<()> {
+    let Some(map) = data.as_object_mut() else {
+        return Err(std::io::Error::other("invalid profile"));
+    };
+    for &field in PRIVATE_FIELDS {
+        if let Some(value) = map.get_mut(field) {
+            let Some(text) = value.as_str() else {
+                return Err(std::io::Error::other("invalid private profile field"));
+            };
+            let result = if encrypt { seal_str(text) } else { open_str(text) };
+            *value = Value::String(result.ok_or_else(|| std::io::Error::other("profile protection failed"))?);
+        }
+    }
+    Ok(())
+}
+
 fn encode(key: &str) -> Option<String> {
     if !valid(key) {
         return None;
@@ -100,11 +144,7 @@ pub fn save(ctx: &Ctx, key: Value) -> bool {
         },
         _ => return false,
     };
-    shell::set(ctx, FIELD, stored.clone());
-    shell::load_settings(&ctx.data_dir)
-        .get(FIELD)
-        .unwrap_or(&Value::Null)
-        == &stored
+    shell::set(ctx, FIELD, stored)
 }
 
 pub fn read(ctx: &Ctx) -> Value {
@@ -126,6 +166,38 @@ pub fn read(ctx: &Ctx) -> Value {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_protect_credentials_once_and_keep_public_fields() {
+        let mut data = serde_json::json!({
+            "googleAuth": {"accessToken":"sample-a", "refreshToken":"sample-b"},
+            "gsyncAuth": {"accessToken":"sample-c", "refreshToken":"sample-d", "name":"user"},
+            "spotifyAuth": {"clientId":"id", "refreshToken":"sample-e"},
+            "proxyUrl":"sample-f", "googleClientSecret":"sample-g",
+        });
+        assert!(protect_settings(&mut data).unwrap());
+        assert!(!data.to_string().contains("sample-"));
+        assert!(!protect_settings(&mut data).unwrap());
+        assert_eq!(data["gsyncAuth"]["name"], "user");
+        assert_eq!(data["spotifyAuth"]["clientId"], "id");
+        assert_eq!(open_str(data["googleAuth"]["refreshToken"].as_str().unwrap()).as_deref(), Some("sample-b"));
+        data["proxyUrl"] = serde_json::json!(["invalid"]);
+        assert!(protect_settings(&mut data).is_err());
+    }
+
+    #[test]
+    fn profile_protects_only_private_fields_and_fails_closed() {
+        let mut data = serde_json::json!({"jeem_lastfm_sk": "test-session", "jeem_proxy_list": "test-proxy", "devsize_favorites": "[]"});
+        let original = data.clone();
+        transform_profile(&mut data, true).unwrap();
+        assert!(!data.to_string().contains("test-session"));
+        assert!(!data.to_string().contains("test-proxy"));
+        assert_eq!(data["devsize_favorites"], "[]");
+        transform_profile(&mut data, false).unwrap();
+        assert_eq!(data, original);
+        data["jeem_lastfm_sk"] = Value::String("dpapi:invalid".into());
+        assert!(transform_profile(&mut data, false).is_err());
+    }
 
     #[test]
     fn private_identity_round_trip() {

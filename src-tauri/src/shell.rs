@@ -13,24 +13,26 @@ use crate::Ctx;
 
 pub fn load_settings(dir: &std::path::Path) -> Value {
     let path = dir.join("settings.json");
-    match std::fs::read_to_string(&path) {
-        Ok(s) => match serde_json::from_str::<Value>(&s) {
-            Ok(v) if v.is_object() => v,
-            _ => {
-                if !s.trim().is_empty() {
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs());
-                    let _ = std::fs::copy(
-                        &path,
-                        dir.join(format!("settings.json.corrupt-{ts}.bak")),
-                    );
-                }
-                json!({})
-            }
-        },
-        Err(_) => json!({}),
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return json!({}),
+        Err(e) => {
+            eprintln!("Cannot read settings, keeping the file unchanged: {e}");
+            return Value::Null;
+        }
+    };
+    if let Ok(value @ Value::Object(_)) = serde_json::from_slice(&bytes) {
+        return value;
     }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let backup = dir.join(format!("settings.json.corrupt-{ts}-{}.bak", std::process::id()));
+    if let Err(e) = crate::atomic_write(&backup, &bytes) {
+        eprintln!("Cannot back up settings, keeping the file unchanged: {e}");
+        return Value::Null;
+    }
+    json!({})
 }
 
 pub fn get(ctx: &Ctx, key: &str) -> Value {
@@ -42,19 +44,41 @@ pub fn get(ctx: &Ctx, key: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-pub fn set(ctx: &Ctx, key: &str, value: Value) {
+pub fn set(ctx: &Ctx, key: &str, value: Value) -> bool {
+    set_many(ctx, [(key, value)])
+}
+
+pub fn set_many<const N: usize>(ctx: &Ctx, changes: [(&str, Value); N]) -> bool {
     let mut s = ctx.settings.lock().unwrap();
-    if value.is_null() {
-        if let Some(o) = s.as_object_mut() {
-            o.remove(key);
-        }
-    } else {
-        s[key] = value;
+    if !s.is_object() {
+        return false;
     }
-    let _ = crate::atomic_write(
-        &ctx.data_dir.join("settings.json"),
-        s.to_string().as_bytes(),
-    );
+    if N != 0 && changes.iter().all(|(k, v)| s.get(*k).unwrap_or(&Value::Null) == v) {
+        return true;
+    }
+    let mut next = s.clone();
+    let Some(entries) = next.as_object_mut() else { return false };
+    for (key, value) in changes {
+        if value.is_null() {
+            entries.remove(key);
+        } else {
+            entries.insert(key.into(), value);
+        }
+    }
+    match crate::identity::protect_settings(&mut next) {
+        Ok(false) if N == 0 => return true,
+        Err(err) => {
+            eprintln!("Could not protect settings: {err}");
+            return false;
+        }
+        _ => {}
+    }
+    if let Err(err) = crate::atomic_write(&ctx.data_dir.join("settings.json"), next.to_string().as_bytes()) {
+        eprintln!("Could not save settings: {err}");
+        return false;
+    }
+    *s = next;
+    true
 }
 
 pub fn emit(app: &AppHandle, name: &str, data: &str) {
@@ -312,7 +336,13 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     }
                 });
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                if app.try_state::<Arc<Ctx>>().is_some_and(|ctx| ctx.close_hook_ready.load(Ordering::Acquire)) {
+                    emit(app, "onBeforeClose", "quit");
+                } else {
+                    app.exit(0);
+                }
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, ev| {
@@ -2457,17 +2487,21 @@ pub fn set_global_shortcut_bindings(ctx: &Arc<Ctx>, raw: Value) -> Value {
         }
     }
     let bindings = Value::Object(merged);
-    set(ctx, "globalShortcutBindings", bindings.clone());
+    if !set(ctx, "globalShortcutBindings", bindings.clone()) {
+        return json!({ "ok": false, "saved": false, "bindings": current, "failed": [] });
+    }
     let mut failed = sync_global_shortcuts(ctx);
     failed.extend(invalid);
-    json!({ "ok": failed.is_empty(), "bindings": bindings, "failed": failed })
+    json!({ "ok": failed.is_empty(), "saved": true, "bindings": bindings, "failed": failed })
 }
 
 pub fn reset_global_shortcut_bindings(ctx: &Arc<Ctx>) -> Value {
-    set(ctx, "globalShortcutBindings", Value::Null);
+    if !set(ctx, "globalShortcutBindings", Value::Null) {
+        return json!({ "ok": false, "saved": false, "bindings": get_global_shortcut_bindings(ctx), "failed": [] });
+    }
     let bindings = default_global_shortcut_bindings();
     let failed = sync_global_shortcuts(ctx);
-    json!({ "ok": failed.is_empty(), "bindings": bindings, "failed": failed })
+    json!({ "ok": failed.is_empty(), "saved": true, "bindings": bindings, "failed": failed })
 }
 
 pub fn set_global_shortcuts_suspended(ctx: &Arc<Ctx>, suspended: bool) {
@@ -2622,6 +2656,31 @@ foreach ($lnk in @($env:JEEM_LNK_DESKTOP, $env:JEEM_LNK_STARTMENU)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_settings_are_locked_and_invalid_bytes_are_backed_up_before_recovery() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("jeem-settings-test-{}-{ts}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert_eq!(load_settings(&dir), json!({}));
+        std::fs::create_dir(&path).unwrap();
+        assert!(load_settings(&dir).is_null());
+        std::fs::remove_dir(&path).unwrap();
+        let raw = [0xfe, 0xff, 0x00, 0x01];
+        std::fs::write(&path, raw).unwrap();
+        assert_eq!(load_settings(&dir), json!({}));
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        let backup = std::fs::read_dir(&dir).unwrap()
+            .flatten().find(|f| f.file_name().to_string_lossy().ends_with(".bak")).unwrap();
+        assert_eq!(std::fs::read(backup.path()).unwrap(), raw);
+        std::fs::write(&path, br#"{"globalShortcuts":true}"#).unwrap();
+        assert_eq!(load_settings(&dir), json!({"globalShortcuts":true}));
+        std::fs::remove_file(backup.path()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn parses_modified_shortcuts_and_bare_media_keys_while_rejecting_bare_typing_keys() {

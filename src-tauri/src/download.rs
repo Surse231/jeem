@@ -138,19 +138,9 @@ pub async fn download(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value {
             title: &title,
             duration: dur_hint,
         };
-        let mut found = ytm::ytm_search(ctx, &query).await.unwrap_or_default();
-        let mut picked = ytm::exact_match(&found, &hint)
-            .or_else(|| ytm::best_match(&found, Some(&hint)))
-            .cloned();
-        if picked.is_none() {
-            found = ytm::ytdlp_search(ctx, "ytsearch", &query, 10, "youtube").await;
-            picked = ytm::exact_match(&found, &hint)
-                .or_else(|| ytm::best_match(&found, Some(&hint)))
-                .cloned();
-        }
-        match picked {
-            Some(t) => url = t.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
-            None => return json!({ "success": false, "error": "could not find the track" }),
+        match ytm::page_url_for_hint(ctx, &id, &url, &query, Some(&hint)).await {
+            Ok(page) => url = page,
+            Err(error) => return json!({ "success": false, "error": error }),
         }
     }
     let validated = match crate::net::validate_public_http_url_with_proxy(&url, ctx.client.active_proxy().is_some()).await {

@@ -212,19 +212,21 @@
       }
     }
 
-    async setOutputDevice(deviceId) {
+    async setOutputDevice(deviceId, fallbackElement) {
       installHlsSafetyGuards(global.Hls);
       const targetId = (!deviceId || deviceId === 'default') ? '' : String(deviceId);
+      const output = this.graphInitialized ? this.ctx : this._attachedElement || fallbackElement;
+      try {
+        if (typeof output?.setSinkId === 'function') await output.setSinkId(targetId);
+        else if (targetId) return false;
+        // The user may have started playback while the device chooser was open.
+        if (this.graphInitialized && output !== this.ctx) {
+          if (typeof this.ctx.setSinkId === 'function') await this.ctx.setSinkId(targetId);
+          else if (targetId) return false;
+        }
+      } catch (_) { return false; }
       this._outputDeviceId = targetId;
-      if (this._attachedElement && typeof this._attachedElement.setSinkId === 'function') {
-        try { await this._attachedElement.setSinkId(targetId); } catch (_) {}
-      }
-      if (this._tailAttachedEl && typeof this._tailAttachedEl.setSinkId === 'function') {
-        try { await this._tailAttachedEl.setSinkId(targetId); } catch (_) {}
-      }
-      if (this.ctx && typeof this.ctx.setSinkId === 'function') {
-        try { await this.ctx.setSinkId(targetId); } catch (_) {}
-      }
+      return true;
     }
 
     destroyHls(mediaEl) {
@@ -347,11 +349,15 @@
             savedSink = '';
           }
         }
-        if (savedSink && typeof this.ctx.setSinkId === 'function') {
-          try {
-            const sp = this.ctx.setSinkId(savedSink);
-            if (sp && typeof sp.catch === 'function') sp.catch(() => {});
-          } catch (_) {}
+        if (savedSink) {
+          this._outputDeviceId = savedSink;
+          const failed = () => {
+            if (this._outputDeviceId !== savedSink) return;
+            this._outputDeviceId = '';
+            global.dispatchEvent?.(new CustomEvent('jeem:output-unavailable', { detail: savedSink }));
+          };
+          try { Promise.resolve(this.ctx.setSinkId(savedSink)).catch(failed); }
+          catch (_) { failed(); }
         }
         if (!audioElement.paused && this._needsResume()) {
           this.resumeAudioContext();
@@ -543,10 +549,7 @@
       const isHqOn = !!this.hqEnabled;
 
       const stateKey = `${isHqOn}_${isEqOn}_${isReverbOn}_${isEchoOn}_${isDistortionOn}`;
-      if (this._routingState === stateKey) {
-        this._applyHqParams();
-        return;
-      }
+      if (this._routingState === stateKey) return;
       this._routingState = stateKey;
 
       try {
@@ -717,11 +720,9 @@
     }
 
     setHqEnabled(enabled) {
+      if (this.hqEnabled === Boolean(enabled)) return;
       this.hqEnabled = Boolean(enabled);
-      if (this.graphInitialized) {
-        this._updateRouting();
-        this._applyHqParams();
-      }
+      if (this.graphInitialized) this._updateRouting();
     }
 
     setHqSettings(settings) {
@@ -771,18 +772,21 @@
           break;
       }
 
-      this.hqSaturation.curve = this._makeHarmonicCurve(satAmount);
+      if (this._saturationAmount !== satAmount) {
+        this.hqSaturation.curve = this._makeHarmonicCurve(satAmount);
+        this._saturationAmount = satAmount;
+      }
 
       this.hqBass.gain.value = clamp(baseBass + finite(this.hqSettings.bass) * 0.08, -4, 4, 0);
       this.hqVocal.gain.value = clamp(baseVocal + finite(this.hqSettings.vocal) * 0.08, -4, 4, 0);
       this.hqAir.gain.value = clamp(baseAir + finite(this.hqSettings.air) * 0.08, -4, 4, 0);
     }
 
-    setAudioSettings(settings) {
+    setAudioSettings(settings, audioElement) {
       if (settings && typeof settings === 'object') {
         Object.assign(this.audioSettings, settings);
       }
-      this.applySettings();
+      this.applySettings(audioElement);
     }
 
     _computeEqPreampLinear(settings) {
@@ -806,7 +810,7 @@
       return Math.pow(10, -totalBoostDb / 20);
     }
 
-    setEq(eq) {
+    setEq(eq, refresh = true) {
       if (!eq || typeof eq !== 'object') return;
       if (!this.audioSettings.eq) this.audioSettings.eq = { low: 0, mid: 0, high: 0 };
       if (eq.low !== undefined) this.audioSettings.eq.low = clamp(eq.low, -12, 12, 0);
@@ -815,8 +819,10 @@
       if (this.eqLow) this.eqLow.gain.value = this.audioSettings.eq.low;
       if (this.eqMid) this.eqMid.gain.value = this.audioSettings.eq.mid;
       if (this.eqHigh) this.eqHigh.gain.value = this.audioSettings.eq.high;
-      this._applyEqPreamp();
-      if (this.graphInitialized) this._updateRouting();
+      if (refresh) {
+        this._applyEqPreamp();
+        if (this.graphInitialized) this._updateRouting();
+      }
     }
 
     _applyEqPreamp() {
@@ -825,7 +831,7 @@
       this.eqPreamp.gain.setTargetAtTime(gain, this.ctx.currentTime, 0.03);
     }
 
-    setEqBands(gains) {
+    setEqBands(gains, refresh = true) {
       if (!Array.isArray(gains)) return;
       if (!Array.isArray(this.audioSettings.eqBands)) {
         this.audioSettings.eqBands = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -841,8 +847,10 @@
           }
         }
       }
-      this._applyEqPreamp();
-      if (this.graphInitialized) this._updateRouting();
+      if (refresh) {
+        this._applyEqPreamp();
+        if (this.graphInitialized) this._updateRouting();
+      }
     }
 
     setVolume(volume, isMuted) {
@@ -875,15 +883,19 @@
         }
       }
 
-      if (s.eq) this.setEq(s.eq);
-      if (s.eqBands) this.setEqBands(s.eqBands);
+      if (s.eq) this.setEq(s.eq, false);
+      if (s.eqBands) this.setEqBands(s.eqBands, false);
+      this._applyEqPreamp();
 
       if (this.reverbGain) this.reverbGain.gain.value = reverb / 100;
       if (this.delayGain) this.delayGain.gain.value = echo / 100;
 
       if (this.distortionNode && this.distortionGain) {
         if (distortion > 0) {
-          this.distortionNode.curve = this._makeDistortionCurve(distortion);
+          if (this._curveStrength !== distortion) {
+            this.distortionNode.curve = this._makeDistortionCurve(distortion);
+            this._curveStrength = distortion;
+          }
           this.distortionGain.gain.value = (distortion / 100) * 0.75;
           if (this.dryGain) this.dryGain.gain.value = 1.0 - (distortion / 100) * 0.4;
         } else {

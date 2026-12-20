@@ -565,4 +565,18 @@ test('Avatars and banners sync automatically without checkboxes, render in peer 
   await fx.winListeners['jeem:profilemediachange']({ detail: { key: 'jeem_user_avatar', reset: true } });
   assert.equal(fx.calls.at(-1).action, 'profile');
   assert.equal(fx.calls.at(-1).args.avatar, '');
+
+  fx.storage.set('jeem_user_avatar', samplePng);
+  fx.storage.set('jeem_user_banner', samplePng);
+  const media = fx.winListeners['jeem:profilemediachange'];
+  await media({ detail: { key: 'jeem_user_avatar', changes: { jeem_user_avatar:false, jeem_user_banner:false } } });
+  assert.equal(fx.calls.at(-1).args.avatar, validJpeg);
+  assert.equal(fx.calls.at(-1).args.banner, validWebp);
+  const saving = media({ detail: { key: 'jeem_user_avatar', reset: false } });
+  fx.storage.delete('jeem_user_avatar');
+  fx.storage.delete('jeem_user_banner');
+  await media({ detail: { key: 'jeem_user_avatar', changes: { jeem_user_avatar:true, jeem_user_banner:true } } });
+  await saving;
+  assert.equal(fx.calls.at(-1).args.avatar, '');
+  assert.equal(fx.calls.at(-1).args.banner, '');
 });

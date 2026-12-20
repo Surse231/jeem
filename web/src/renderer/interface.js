@@ -20,27 +20,38 @@
     b.onclick = action;
     return b;
   };
-  function appearance(section, keys) {
+  function appearance(section, keys, host = section) {
     const area = node('div','ui-appearance');
     area.translate = false;
     const cards = node('div','ui-cards');
     const actions = node('div','ui-actions');
-    const remember = names => localStorage.setItem(undo, JSON.stringify(Object.fromEntries(names.map(k => [k,localStorage.getItem(k)]))));
+    const previous = names => JSON.stringify(Object.fromEntries(names.map(k => [k,localStorage.getItem(k)])));
     const restore = button('', () => {
       let values;
       try { values = JSON.parse(localStorage.getItem(undo)); } catch { return; }
-      if (!values) return;
+      if (!values || typeof values !== 'object' || Array.isArray(values)) return;
+      if (Object.keys(values).length === 1 && styles.includes(values[key])) {
+        localStorage.setItem(key,values[key]);
+        localStorage.removeItem(undo);
+        cancel();
+        return;
+      }
+      const next = Object.create(null);
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        next[k] = localStorage.getItem(k);
+      }
       for (const k of keys) {
         if (!Object.hasOwn(values,k)) continue;
-        if (values[k] === null) localStorage.removeItem(k);
-        else if (typeof values[k] === 'string') localStorage.setItem(k,values[k]);
+        if (values[k] === null) delete next[k];
+        else if (typeof values[k] === 'string') next[k] = values[k];
       }
-      localStorage.removeItem(undo);
-      if (Object.keys(values).length === 1) cancel();
-      else location.reload();
+      delete next[undo];
+      if (window.JeemProfileStore.commit(next)) location.reload();
+      else window.showToast(tr('Не удалось вернуть прежний вид. Попробуйте ещё раз.','Could not restore your previous look. Try again.'),'error');
     });
     const apply = button('', () => {
-      remember([key]);
+      localStorage.setItem(undo,previous([key]));
       localStorage.setItem(key,root.dataset.uiStyle);
       refresh();
     },'ui-button ui-primary');
@@ -75,14 +86,14 @@
     }
     actions.append(apply,discard,restore,custom);
     area.append(cards,actions);
-    section.append(area);
+    host.append(area);
     render();
     window.addEventListener('jeem:langchange',render);
     const view = q('#view-settings');
     const watch = new MutationObserver(() => {
-      if ((view && !view.classList.contains('active')) || section.classList.contains('cat-hidden')) cancel();
+      if ((view && !view.classList.contains('active')) || section.classList.contains('cat-hidden') || host.classList.contains('subpane-hidden')) cancel();
     });
-    for (const el of [view,section]) if (el) watch.observe(el,{attributes:true,attributeFilter:['class']});
+    for (const el of [view,section,host]) if (el) watch.observe(el,{attributes:true,attributeFilter:['class']});
     window.JeemUI.cancelPreview = () => {
       if (!apply.hidden && !q('dialog[open], .modal-backdrop:not(.hidden), .m3-dropdown.open')) {
         cancel();
@@ -90,7 +101,7 @@
         return true;
       }
     };
-    window.JeemUI.beforeReset = () => { cancel(); remember(keys); };
+    window.JeemUI.beforeReset = next => { cancel(); next[undo] = previous(keys); };
   }
 
   function resizePanel(edge,panel,update,onCompactChange) {

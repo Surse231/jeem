@@ -71,6 +71,9 @@ fn requires_post(path: &str) -> bool {
     matches!(
         path,
         "/api/clear-offline-library"
+            | "/api/offline-delete"
+            | "/api/spotify-logout"
+            | "/api/podcast-download"
             | "/api/tools/install"
             | "/api/tools-install"
             | "/api/library-add"
@@ -545,10 +548,7 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
             }))
         }
         "/api/offline-delete" => ok(json!({ "success": crate::cache::delete(ctx, &get("id")) })),
-        "/api/clear-offline-library" => {
-            crate::cache::clear(ctx);
-            ok(json!({ "success": true }))
-        }
+        "/api/clear-offline-library" => ok(json!({ "success": crate::cache::clear(ctx) })),
         "/api/state" => ok(json!({ "success": true })),
         "/api/default-settings" => {
             let defaults = std::fs::read_to_string(ctx.data_dir.join("default-settings.json"))
@@ -586,8 +586,7 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
         }
         "/api/spotify-status" => ok(spotify::status(ctx).await),
         "/api/spotify-logout" => {
-            spotify::logout(ctx);
-            ok(json!({ "success": true }))
+            ok(json!({ "success": spotify::logout(ctx).await }))
         }
         "/api/spotify-library" => {
             let on = |k: &str| matches!(get(k).as_str(), "1" | "true");
@@ -876,11 +875,37 @@ pub fn log_line(ctx: &Ctx, msg: &str) {
 
 /* ---------- /__ipc: replacement for Electron's ipcRenderer ---------- */
 
+// A delayed background save must never replace a newer save or a reloaded profile.
+#[derive(Default)]
+pub struct StorageState {
+    generation: u64,
+    revision: u64,
+    read_only: bool,
+}
+
+impl StorageState {
+    fn begin(&mut self, read_only: bool) -> u64 {
+        self.generation += 1;
+        self.revision = 0;
+        self.read_only = read_only;
+        self.generation
+    }
+
+    fn save(&mut self, generation: u64, revision: u64, write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+        if self.read_only || generation == 0 || generation != self.generation || revision <= self.revision {
+            return Err(std::io::Error::other("stale or read-only storage session"));
+        }
+        // Even a failed synchronous write supersedes older in-flight snapshots.
+        self.revision = revision;
+        write()
+    }
+}
+
 async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response {
     if !has_header_token(ctx, parts) {
         return fail(403, "forbidden");
     }
-    let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let mut payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let arg = |i: usize| payload.pointer(&format!("/args/{i}")).cloned().unwrap_or(Value::Null);
     let win = ctx.app.get_webview_window("main");
     let result: Value = match cmd {
@@ -893,7 +918,7 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
                 .await
                 .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
         }
-        "getDataDir" => json!({ "dir": ctx.data_dir.to_string_lossy(), "defaultDir": ctx.data_dir.to_string_lossy(), "isCustom": ctx.is_custom_data_dir }),
+        "getDataDir" => json!({ "dir": ctx.data_dir.to_string_lossy(), "defaultDir": ctx.data_dir.to_string_lossy(), "isCustom": ctx.is_custom_data_dir, "canChange": false }),
         "getDownloadDir" => {
             let def = crate::default_download_dir(ctx);
             let custom = shell::get(ctx, "downloadDir").as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
@@ -906,43 +931,47 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             if dir.is_empty() || !p.is_absolute() || is_unc || dir.starts_with(r"\\?\UNC\") || std::fs::create_dir_all(p).is_err() {
                 json!({ "ok": false, "error": "That folder is not writable" })
             } else {
-                let probe = p.join(format!(".jeem_write_test_{}", std::process::id()));
-                let writable = std::fs::write(&probe, b"ok").is_ok();
-                let _ = std::fs::remove_file(&probe);
+                let probe = p.join(format!(".jeem_write_test_{}", crate::random_token()));
+                let writable = std::fs::File::create_new(&probe).is_ok_and(|mut file| {
+                    let ok = std::io::Write::write_all(&mut file, b"ok").is_ok();
+                    drop(file);
+                    std::fs::remove_file(&probe).is_ok() && ok
+                });
                 if !writable {
                     json!({ "ok": false, "error": "That folder is not writable" })
+                } else if !shell::set(ctx, "downloadDir", json!(dir)) {
+                    json!({ "ok": false, "error": "Could not save download folder" })
                 } else {
-                    shell::set(ctx, "downloadDir", json!(dir));
                     json!({ "ok": true, "dir": dir })
                 }
             }
         }
         "resetDownloadDir" => {
-            shell::set(ctx, "downloadDir", Value::Null);
-            json!({ "ok": true, "dir": crate::default_download_dir(ctx).to_string_lossy(), "reset": true })
+            let saved = shell::set(ctx, "downloadDir", Value::Null);
+            json!({ "ok": saved, "dir": crate::default_download_dir(ctx).to_string_lossy(), "reset": saved })
         }
         "setDataDir" => json!({ "ok": false, "error": "Changing the data folder is not supported in Jeem" }),
         "restartApp" => {
             ctx.app.restart();
         }
         "setTrayOnClose" => {
-            shell::set(ctx, "trayOnClose", json!(arg(0).as_bool().unwrap_or(false)));
-            Value::Null
+            let saved = shell::set(ctx, "trayOnClose", json!(arg(0).as_bool().unwrap_or(false)));
+            json!({ "ok": saved, "saved": saved })
         }
         "setOfflineSave" => {
-            shell::set(ctx, "offlineSave", json!(arg(0).as_bool().unwrap_or(true)));
-            Value::Null
+            let saved = shell::set(ctx, "offlineSave", json!(arg(0).as_bool().unwrap_or(true)));
+            json!({ "ok": saved, "saved": saved })
         }
         "getMultiInstance" => json!(shell::get(ctx, "multiInstance").as_bool().unwrap_or(false)),
         "setMultiInstance" => {
-            shell::set(ctx, "multiInstance", json!(arg(0).as_bool().unwrap_or(false)));
-            Value::Null
+            let saved = shell::set(ctx, "multiInstance", json!(arg(0).as_bool().unwrap_or(false)));
+            json!({ "ok": saved, "saved": saved })
         }
         "getGlobalShortcuts" => json!(shell::get(ctx, "globalShortcuts").as_bool().unwrap_or(false)),
         "setGlobalShortcuts" => {
-            shell::set(ctx, "globalShortcuts", json!(arg(0).as_bool().unwrap_or(false)));
-            let failed = shell::sync_global_shortcuts(ctx);
-            json!({ "ok": failed.is_empty(), "failed": failed })
+            let saved = shell::set(ctx, "globalShortcuts", json!(arg(0).as_bool().unwrap_or(false)));
+            let failed = if saved { shell::sync_global_shortcuts(ctx) } else { Vec::new() };
+            json!({ "ok": saved && failed.is_empty(), "saved": saved, "failed": failed })
         }
         "getGlobalShortcutBindings" => shell::get_global_shortcut_bindings(ctx),
         "setGlobalShortcutBindings" => shell::set_global_shortcut_bindings(ctx, arg(0)),
@@ -952,9 +981,11 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             Value::Null
         }
         "setMediaKeys" => {
-            shell::set(ctx, "mediaKeys", json!(arg(0).as_bool().unwrap_or(true)));
-            shell::sync_media_keys(ctx);
-            Value::Null
+            let saved = shell::set(ctx, "mediaKeys", json!(arg(0).as_bool().unwrap_or(true)));
+            if saved {
+                shell::sync_media_keys(ctx);
+            }
+            json!({ "ok": saved, "saved": saved })
         }
         "mediaKeysActive" => {
             ctx.media_keys_active.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -986,10 +1017,10 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             Value::Null
         }
         "getDiagnostics" => json!(format!(
-            "Jeem v{}\nPlatform: win32\nPort: {}\nDataDir: {}",
+            "Jeem v{}\nPlatform: win32 ({})\nData folder: {}",
             ctx.app.package_info().version,
-            ctx.port,
-            ctx.data_dir.to_string_lossy()
+            std::env::consts::ARCH,
+            if ctx.is_custom_data_dir { "custom" } else { "default" }
         )),
         "logError" => {
             let parts: Vec<String> = payload
@@ -1014,9 +1045,10 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         "socialIdentity" => crate::identity::read(ctx),
         "saveSocialIdentity" => json!(crate::identity::save(ctx, arg(0))),
         "storageInitSync" => {
-            let _lock = ctx.storage_lock.lock().unwrap();
+            ctx.close_hook_ready.store(true, std::sync::atomic::Ordering::Release);
+            let mut storage = ctx.storage_lock.lock().unwrap();
             let storage_path = ctx.data_dir.join("storage.json");
-            if !storage_path.exists() {
+            let data = if storage_path.try_exists().is_ok_and(|exists| !exists) {
                 json!({})
             } else {
                 let mut raw_res = std::fs::read_to_string(&storage_path);
@@ -1032,37 +1064,54 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());
                     let bak = ctx.data_dir.join(format!("storage.json.corrupt-{secs}.bak"));
-                    let _ = std::fs::copy(&storage_path, &bak);
-                    log_line(ctx, &format!("storage.json error ({reason}); backed up to {}", bak.display()));
+                    let copied = std::fs::copy(&storage_path, &bak).is_ok();
+                    log_line(ctx, &format!("storage.json error ({reason}); backup created: {copied}"));
                     json!({ "__jeem_storage_error": true })
                 };
                 match raw_res {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
                     Ok(s) => match serde_json::from_str::<Value>(&s) {
-                        Ok(v) if v.is_object() => v,
+                        Ok(mut v) if v.is_object() => {
+                            if crate::identity::transform_profile(&mut v, false).is_ok() {
+                                v
+                            } else {
+                                log_line(ctx, "Could not unlock the profile. Writes disabled.");
+                                json!({ "__jeem_storage_error": true })
+                            }
+                        }
                         Ok(_) => backup_corrupt("root value is not an object"),
                         Err(e) => backup_corrupt(&e.to_string()),
                     },
                     Err(e) => backup_corrupt(&e.to_string()),
                 }
-            }
+            };
+            let generation = storage.begin(data.get("__jeem_storage_error") == Some(&Value::Bool(true)));
+            let mut result = json!({ "generation": generation });
+            result["data"] = data;
+            result
         }
         "storageSaveBatch" | "storageSaveSync" => {
-            let data = arg(0);
-            if !data.is_object() {
-                log_line(ctx, "storage save skipped: the state was not an object");
-                json!({ "ok": false, "error": "not an object" })
-            } else {
-                let text = data.to_string();
-                let _lock = ctx.storage_lock.lock().unwrap();
+            let generation = arg(1).as_u64().unwrap_or(0);
+            let revision = arg(2).as_u64().unwrap_or(0);
+            if let Some(data) = payload.pointer_mut("/args/0").filter(|v| v.is_object()) {
+                let mut storage = ctx.storage_lock.lock().unwrap();
                 let file = ctx.data_dir.join("storage.json");
-                match crate::atomic_write(&file, text.as_bytes()) {
-                    Ok(()) => json!({ "ok": true, "bytes": text.len() }),
+                let mut bytes = 0;
+                match storage.save(generation, revision, || {
+                    crate::identity::transform_profile(data, true)?;
+                    let text = data.to_string();
+                    bytes = text.len();
+                    crate::atomic_write(&file, text.as_bytes())
+                }) {
+                    Ok(()) => json!({ "ok": true, "bytes": bytes }),
                     Err(e) => {
                         log_line(ctx, &format!("storage save failed: {e}"));
                         json!({ "ok": false, "error": e.to_string() })
                     }
                 }
+            } else {
+                log_line(ctx, "storage save skipped: the state was not an object");
+                json!({ "ok": false, "error": "not an object" })
             }
         }
         "readCacheFile" => {
@@ -1103,9 +1152,22 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             }
             Value::Null
         }
+        "showWindow" => {
+            shell::show_main(&ctx.app);
+            Value::Null
+        }
         "closeWindow" => {
             if let Some(w) = &win {
-                let _ = w.close();
+                let quit = arg(0).as_bool().unwrap_or(false);
+                if quit || !shell::tray_on_close(ctx) {
+                    ctx.close_hook_ready.store(false, std::sync::atomic::Ordering::Release);
+                }
+                if quit {
+                    shell::save_window(ctx, &w.as_ref().window());
+                    ctx.app.exit(0);
+                } else {
+                    let _ = w.close();
+                }
             }
             Value::Null
         }
@@ -1152,10 +1214,7 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             "audio": crate::cache::audio_art_temp_size(ctx),
             "web": crate::cache::temp_web_size(ctx)
         }),
-        "clearCache" => {
-            crate::cache::clear_temp_web(ctx);
-            json!(true)
-        }
+        "clearCache" => json!(crate::cache::clear_temp_web(ctx)),
         "savePlaylistsJson" => {
             let p = arg(0);
             let name = p.get("defaultName").and_then(Value::as_str).unwrap_or("playlists.json").to_string();
@@ -1175,7 +1234,7 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
         "gsyncLogout" => gsync::logout(ctx).await,
         "gsyncInfo" => gsync::info(ctx).await,
         "gsyncPull" => gsync::pull(ctx).await,
-        "gsyncPush" => gsync::push(ctx, arg(0).as_str().unwrap_or("")).await,
+        "gsyncPush" => gsync::push(ctx, arg(0).as_str().unwrap_or(""), arg(1).as_str()).await,
         "googleLogin" => google::login(ctx).await,
         "googleLogout" => google::logout(ctx).await,
         "googleAuthStatus" => google::status(ctx),
@@ -1232,10 +1291,7 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
             discord::set_enabled(ctx, arg(0).as_bool().unwrap_or(true));
             Value::Null
         }
-        "discordRpcReconnect" => {
-            discord::reconnect(ctx);
-            Value::Null
-        }
+        "discordRpcReconnect" => json!(discord::reconnect(ctx).await),
         "setAppProxy" => {
             let a0 = arg(0);
             let proxy_url = a0.as_str().unwrap_or("").trim();
@@ -1255,6 +1311,22 @@ async fn ipc(ctx: &Arc<Ctx>, parts: &Parts, body: Bytes, cmd: &str) -> Response 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_current_profile_accepts_newer_snapshots() {
+        let mut storage = StorageState::default();
+        let session = storage.begin(false);
+        storage.save(session, 2, || Ok(())).unwrap();
+        assert!(storage.save(session, 1, || panic!("stale write")).is_err());
+        assert!(storage.save(session, 3, || Err(std::io::Error::other("full"))).is_err());
+        assert!(storage.save(session, 2, || panic!("older snapshot")).is_err());
+        storage.save(session, 4, || Ok(())).unwrap();
+        let locked = storage.begin(true);
+        assert!(storage.save(locked, 1, || panic!("corrupt profile")).is_err());
+        let next = storage.begin(false);
+        assert!(storage.save(session, 5, || panic!("previous document")).is_err());
+        storage.save(next, 1, || Ok(())).unwrap();
+    }
     use axum::http::HeaderMap;
 
     #[test]

@@ -160,7 +160,7 @@
   "jeem_art_font": "1",
   "jeem_offline_save": "1",
   "jeem_win_global_media_keys": "true",
-  "jeem_global_shortcuts_enabled": "1",
+  "jeem_global_shortcuts_enabled": "0",
   "jeem_adv_top_moment": "true",
   "jeem_adv_fav_artists": "true",
   "jeem_show_track_numbers": "1",

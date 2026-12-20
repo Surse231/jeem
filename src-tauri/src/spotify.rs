@@ -35,19 +35,15 @@ fn random_bytes(n: usize) -> Vec<u8> {
     crate::random_bytes(n)
 }
 
-fn seal_or_plain(s: &str) -> String {
-    if s.is_empty() {
-        String::new()
-    } else {
-        identity::seal_str(s).unwrap_or_else(|| s.to_string())
-    }
-}
-
 pub fn redirect_uri(ctx: &Ctx) -> String {
     format!("http://127.0.0.1:{}/api/spotify-callback", ctx.port)
 }
 
 pub fn load(ctx: &Ctx) {
+    let mut a = ctx.spotify.lock().unwrap();
+    if !a.client_id.is_empty() || !a.refresh.is_empty() {
+        return;
+    }
     let saved = shell::get(ctx, "spotifyAuth");
     let raw_refresh = saved
         .get("refreshToken")
@@ -59,44 +55,14 @@ pub fn load(ctx: &Ctx) {
         .unwrap_or("")
         .to_string();
     let refresh = identity::open_str(raw_refresh).unwrap_or_default();
-    let needs_upgrade =
-        !refresh.is_empty() && !raw_refresh.starts_with("dpapi:") && identity::seal_str("probe").is_some();
-    {
-        let mut a = ctx.spotify.lock().unwrap();
-        if a.client_id.is_empty() && a.refresh.is_empty() {
-            a.client_id = client_id.clone();
-            a.refresh = refresh.clone();
-        }
-    }
-    if needs_upgrade {
-        shell::set(
-            ctx,
-            "spotifyAuth",
-            json!({
-                "clientId": client_id,
-                "refreshToken": seal_or_plain(&refresh),
-            }),
-        );
-    }
+    a.client_id = client_id;
+    a.refresh = refresh;
 }
 
-fn persist(ctx: &Ctx) {
-    let (client_id, refresh) = {
-        let a = ctx.spotify.lock().unwrap();
-        (a.client_id.clone(), a.refresh.clone())
-    };
-    shell::set(
-        ctx,
-        "spotifyAuth",
-        if refresh.is_empty() {
-            Value::Null
-        } else {
-            json!({
-                "clientId": client_id,
-                "refreshToken": seal_or_plain(&refresh),
-            })
-        },
-    );
+fn persist(ctx: &Ctx, auth: &Auth) -> bool {
+    shell::set(ctx, "spotifyAuth", json!({
+        "clientId": auth.client_id, "refreshToken": auth.refresh,
+    }))
 }
 
 pub fn auth_start(ctx: &Ctx, client_id: &str) -> (u16, Value) {
@@ -150,30 +116,28 @@ async fn token_request(ctx: &Ctx, form: &[(&str, String)]) -> Result<Value, Stri
     }
 }
 
-fn store_tokens(ctx: &Ctx, data: &Value, new_client_id: Option<&str>) {
-    let mut a = ctx.spotify.lock().unwrap();
-    if let Some(cid) = new_client_id
-        && !cid.is_empty()
-    {
-        a.client_id = cid.to_string();
+fn store_tokens(ctx: &Ctx, data: &Value, new_client_id: Option<&str>) -> Result<(), String> {
+    let mut current = ctx.spotify.lock().unwrap();
+    let mut next = current.clone();
+    if let Some(id) = new_client_id {
+        next.client_id = id.to_string();
+        next.refresh.clear();
     }
-    a.token = data
-        .get("access_token")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if let Some(r) = data.get("refresh_token").and_then(Value::as_str)
-        && !r.is_empty()
-    {
-        a.refresh = r.to_string();
+    next.token = data["access_token"].as_str().filter(|s| !s.is_empty())
+        .ok_or("Missing Spotify access token")?.to_string();
+    if let Some(refresh) = data["refresh_token"].as_str().filter(|s| !s.is_empty()) {
+        next.refresh = refresh.to_string();
     }
-    let secs = data
-        .get("expires_in")
-        .and_then(Value::as_u64)
-        .filter(|s| *s > 0)
-        .unwrap_or(3600);
-    a.expires_at = now_ms() + secs * 1000;
-    a.error.clear();
+    let secs = data["expires_in"].as_u64().filter(|s| *s > 0).unwrap_or(3600);
+    next.expires_at = now_ms().saturating_add(secs.saturating_mul(1000));
+    next.error.clear();
+    if next.refresh.is_empty() || ((current.refresh != next.refresh || current.client_id != next.client_id)
+        && !persist(ctx, &next))
+    {
+        return Err("Could not save Spotify sign-in on this device".into());
+    }
+    *current = next;
+    Ok(())
 }
 
 pub async fn callback(ctx: &Ctx, q: &HashMap<String, String>) -> (u16, String) {
@@ -217,8 +181,11 @@ pub async fn callback(ctx: &Ctx, q: &HashMap<String, String>) -> (u16, String) {
     ];
     match token_request(ctx, &form).await {
         Ok(data) => {
-            store_tokens(ctx, &data, Some(&client_id));
-            persist(ctx);
+            let _guard = ctx.oauth_refresh_lock.lock().await;
+            if let Err(error) = store_tokens(ctx, &data, Some(&client_id)) {
+                ctx.spotify.lock().unwrap().error = error;
+                return (500, page("Sign-in could not be saved. Return to Jeem."));
+            }
             (200, page("Jeem is connected to Spotify. You can close this tab."))
         }
         Err(e) => {
@@ -262,8 +229,7 @@ pub async fn access_token(ctx: &Ctx) -> Result<String, String> {
         ("client_id", client_id),
     ];
     let data = token_request(ctx, &form).await?;
-    store_tokens(ctx, &data, None);
-    persist(ctx);
+    store_tokens(ctx, &data, None)?;
     Ok(ctx.spotify.lock().unwrap().token.clone())
 }
 
@@ -287,9 +253,14 @@ pub async fn status(ctx: &Ctx) -> Value {
     })
 }
 
-pub fn logout(ctx: &Ctx) {
-    *ctx.spotify.lock().unwrap() = Auth::default();
-    shell::set(ctx, "spotifyAuth", Value::Null);
+pub async fn logout(ctx: &Ctx) -> bool {
+    let _guard = ctx.oauth_refresh_lock.lock().await;
+    let mut auth = ctx.spotify.lock().unwrap();
+    if !shell::set(ctx, "spotifyAuth", Value::Null) {
+        return false;
+    }
+    *auth = Auth::default();
+    true
 }
 
 async fn api_get(ctx: &Ctx, token: &str, url: &str) -> Result<Value, (u16, String)> {

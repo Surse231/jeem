@@ -499,6 +499,7 @@ window.JEEM_RU_DICT = Object.assign(window.JEEM_RU_DICT || {}, {
   "Back": "Назад",
   "Rename playlist": "Переименовать плейлист",
   "Add a description...": "Добавьте описание...",
+  "Playlist description": "Описание плейлиста",
   "Sort playlist": "Сортировка плейлиста",
   "Download all songs": "Скачать все песни",
   "Search in playlist": "Поиск в плейлисте",

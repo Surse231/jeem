@@ -1,3 +1,12 @@
+# Jeem 0.7.3
+
+- Added a sleep timer with gradual fade-out and improved playback, volume, and shortcut controls.
+- Added profile backup and restore with .rfacc files and improved Google Drive profile sync.
+- Improved playlist editing and sorting, service icons, and music source selection.
+- Refined settings, track banner effects, and profile dialogs.
+
+---
+
 # Jeem 0.7.2
 
 ## Playlist streaming & DRM error fix, accurate queue matching & localized OTA notes

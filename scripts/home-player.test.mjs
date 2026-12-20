@@ -11,6 +11,7 @@ test('A second queued song has a reusable stream and refreshes before expiry', a
   let requests = 0;
   const jobs = [];
   const env = {
+    window:{}, URL,
     Date:{now:()=>now}, state:{serverPort:1234}, localStorage:{getItem:()=> 'medium'},
     isStaticTikTokTrack:()=>false, getTrackCanonicalId:t=>t.id,
     streamPrefetchQueue:jobs, prefetchedTrackKeys:new Set(), pumpStreamPrefetch:()=>{},
@@ -20,6 +21,7 @@ test('A second queued song has a reusable stream and refreshes before expiry', a
     }
   };
   vm.runInNewContext(
+    source.slice(source.indexOf('  const CATALOG_ID_PREFIX_RE ='), source.indexOf('  function repairCatalogTrack(')) +
     source.slice(source.indexOf('  const STREAM_FRESH_MS'), source.indexOf('  let preloadAudioEl')) +
     source.slice(source.indexOf('  function enqueueStreamPrefetch'), source.indexOf('  /* Asks the backend')), env);
   const song = {id:'test', platform:'ytmusic'};

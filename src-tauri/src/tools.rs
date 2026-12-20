@@ -504,7 +504,7 @@ fn extract_zip_archive(zip: &Path, tmp: &Path) -> Result<(), String> {
         ]);
         ps.env("JEEM_ZIP", zip);
         ps.env("JEEM_DEST", tmp);
-        return run_cmd(ps).map(|_| ());
+        run_cmd(ps).map(|_| ())
     }
     #[cfg(not(windows))]
     {

@@ -1209,6 +1209,7 @@
       el._origAttrs = { [attr]: el.getAttribute(attr) || '' };
     });
   </script>
+  <script src="profile-store.js"></script>
   <script src="i18n-ru-1.js"></script>
   <script src="i18n-ru-2.js"></script>
   <script src="i18n-ru-3.js"></script>
@@ -1484,8 +1485,9 @@
       function flushWelcomeStorage(extra) {
         try {
           if (api && typeof api.storageInitSync === 'function' && typeof api.storageSaveSync === 'function') {
-            const disk = Object.assign({}, api.storageInitSync() || {}, extra || {});
-            api.storageSaveSync(disk);
+            const disk = api.storageInitSync();
+            if (!disk || disk.__jeem_storage_error) return { ok: false };
+            return { ok: api.storageSaveSync({ ...disk, ...extra })?.ok === true };
           }
           return { ok: true };
         } catch (err) {
@@ -1515,7 +1517,7 @@
         bridge.setOfflineSave(setupState.toggles.jeem_offline_save);
         bridge.setTrayOnClose(setupState.toggles.jeem_tray_on_close);
         bridge.discordSetEnabled(setupState.discord);
-        return localOk || diskRes.ok;
+        return api?.storageSaveSync ? diskRes.ok : localOk;
       }
 
       finishBtn.addEventListener('click', () => {
@@ -1525,7 +1527,10 @@
 
         const savedOk = persistChoices();
         if (!savedOk) {
-          console.warn('Welcome settings could not be saved to storage; continuing to app.');
+          finished = false;
+          finishBtn.disabled = false;
+          finishBtnText.textContent = document.documentElement.lang === 'ru' ? 'Ошибка сохранения. Повторить' : 'Could not save. Retry';
+          return;
         }
         finishBtnText.textContent = trLocal('All Set!');
         finishBtnIcon.innerHTML = '<path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/>';
@@ -1553,11 +1558,16 @@
         bridge.set('jeem_ui_lang', curLang);
         bridge.set('jeem_tray_on_close', trayStr);
         bridge.set('jeem_welcome_done', '1');
-        flushWelcomeStorage({
+        const result = flushWelcomeStorage({
           jeem_ui_lang: curLang,
           jeem_tray_on_close: trayStr,
           jeem_welcome_done: '1'
         });
+        if (!result.ok) {
+          finished = false;
+          document.getElementById('skipBtn').textContent = document.documentElement.lang === 'ru' ? 'Ошибка сохранения. Повторить' : 'Could not save. Retry';
+          return;
+        }
         bridge.setTrayOnClose(setupState.toggles.jeem_tray_on_close);
         if (setupState.discord !== initialDiscord) {
           bridge.discordSetEnabled(initialDiscord);
@@ -1884,11 +1894,6 @@
           if (btn) btn.style.display = 'none';
           return;
         }
-        const LOCAL_ONLY = new Set([
-          'jeem_gsync_last', 'jeem_local_tracks', 'jeem_local_files',
-          'devsize_local_tracks', 'devsize_local_files',
-          'jeem_removed_local_paths', 'jeem_local_rescan_done'
-        ]);
         const say = (s) => {
           note.removeAttribute('data-i18n');
           note.textContent = trLocal(s);
@@ -1906,22 +1911,18 @@
             if (p && p.success && p.exists) {
               try {
                 const payload = JSON.parse(p.data);
-                const src = payload.localStorage || payload;
-                const store = {};
-                Object.keys(src).forEach((k) => {
-                  if (!LOCAL_ONLY.has(k) && src[k] !== null && src[k] !== undefined) {
-                    store[k] = typeof src[k] === 'string' ? src[k] : JSON.stringify(src[k]);
-                  }
-                });
+                const current = api.storageInitSync();
+                if (!current || current.__jeem_storage_error) throw Error('Profile unavailable');
+                const store = window.JeemProfileStore.restore(payload, true, current);
+                if (!store) throw Error('Invalid cloud profile');
                 store.jeem_welcome_done = '1';
                 store.jeem_gsync_last = JSON.stringify({ hash: '', cloudModified: p.modifiedTime || '', at: Date.now() });
-                try {
-                  localStorage.clear();
-                  Object.entries(store).forEach(([k, v]) => {
-                    try { localStorage.setItem(k, v); } catch {}
-                  });
-                } catch {}
-                if (typeof api.storageSaveSync === 'function') api.storageSaveSync(store);
+                if (api.storageSaveSync(store)?.ok !== true) {
+                  say(document.documentElement.lang === 'ru' ? 'Не удалось сохранить профиль' : 'Could not save the profile');
+                  btn.disabled = false;
+                  return;
+                }
+                try { localStorage.clear(); } catch {}
                 say('Account restored from the cloud. Restarting...');
                 setTimeout(() => bridge.finish({ skipped: true }), 450);
                 return;

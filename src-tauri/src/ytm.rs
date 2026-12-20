@@ -48,7 +48,7 @@ pub fn valid_video_id(id: &str) -> bool {
 fn track(id: &str, title: &str, artist: &str, album: &str, duration: u64, thumbnail: &str, explicit: bool) -> Value {
     json!({
         "id": id, "title": title, "artist": artist, "album": album,
-        "duration": if duration == 0 { 180 } else { duration },
+        "duration": duration,
         "thumbnail": thumbnail,
         "url": format!("https://www.youtube.com/watch?v={id}"),
         "platform": "youtube", "source": "ytmusic", "isExplicit": explicit
@@ -91,7 +91,7 @@ pub fn parse_ytm_songs(root: &Value) -> Vec<Value> {
             let mut segments: Vec<String> = Vec::new();
             let mut cur = String::new();
             for run in col_runs(1) {
-                if run == " • " {
+                if matches!(run.trim(), "•" | "·") {
                     segments.push(cur.trim().to_string());
                     cur.clear();
                 } else {
@@ -1433,7 +1433,8 @@ fn split_leading_artist<'a>(raw_title: &'a str, want_artists: &[String]) -> (boo
                     && !right.trim().is_empty()
                     && want_artists
                         .iter()
-                        .any(|a| left_norm.contains(a.as_str()) || a.contains(left_norm.as_str()))
+                        .any(|a| left_norm == *a || (a.chars().count() >= 3 && left_norm.contains(a.as_str()))
+                            || (left_norm.chars().count() >= 3 && a.contains(left_norm.as_str())))
                 {
                     return (true, right.trim());
                 }
@@ -1497,6 +1498,48 @@ pub fn best_match<'a>(found: &'a [Value], hint: Option<&TrackHint>) -> Option<&'
     best.map(|b| b.1)
 }
 
+// Catalog releases often carry the version in parentheses or after a dash.
+// Keep those words together when searching the wider YouTube catalog.
+fn recording_query(hint: &TrackHint<'_>, fallback: &str) -> String {
+    let title = hint.title.trim();
+    let artist = hint.artist.trim();
+    if artist.is_empty() || artist.eq_ignore_ascii_case("unknown artist") {
+        return fallback.to_string();
+    }
+    let Some((name, suffix)) = [" (", " [", " - ", " – ", " — "]
+        .iter().find_map(|sep| title.rsplit_once(sep)) else {
+        return fallback.to_string();
+    };
+    let version = suffix.trim_end_matches([')', ']']).trim();
+    let tags = title_words(version);
+    if name.is_empty() || !VERSION_TAGS.iter().any(|(tag, _)| tags.iter().any(|s| s == tag)) {
+        return fallback.to_string();
+    }
+    let mut query = format!("\"{artist}\" \"{name}\" \"{version}\"");
+    if tags.iter().any(|s| s == "slowed" || s == "sped") {
+        for unwanted in ["reverb", "8d"] {
+            if !tags.iter().any(|s| s == unwanted) {
+                query.push_str(" -");
+                query.push_str(unwanted);
+            }
+        }
+    }
+    query
+}
+
+fn recording_version_matches(want: &[String], candidate: &[String]) -> bool {
+    let has = |words: &[String], tag: &str| words.iter().any(|w| w == tag);
+    if VERSION_TAGS.iter().any(|(tag, _)| has(want, tag) != has(candidate, tag)) {
+        return false;
+    }
+    if ["8d", "boosted", "extended"].iter().any(|tag| has(want, tag) != has(candidate, tag)) {
+        return false;
+    }
+    !(has(want, "slowed") || has(want, "sped"))
+        || ["ultra", "super", "mega", "extremely", "extra", "slightly", "perfect"].iter()
+            .all(|tag| has(want, tag) == has(candidate, tag))
+}
+
 /// The result that is certainly the wanted recording, or None. Nothing "similar" is accepted:
 /// the artist must fit, the kind of version (live, remix...) must be the same, and the title must be the same
 /// with a length that differs by a few seconds at most (or an almost identical title with the length within 2 seconds).
@@ -1509,24 +1552,40 @@ pub fn exact_match<'a>(found: &'a [Value], hint: &TrackHint) -> Option<&'a Value
     let want_artists: Vec<String> = hint.artist.split([',', '&', ';', '/']).map(&norm).filter(|a| !a.is_empty()).collect();
     let want_w = title_words(hint.title);
     let mut best: Option<(f64, &Value)> = None;
-    for (i, c) in found.iter().take(10).enumerate() {
+    for (i, c) in found.iter().take(40).enumerate() {
         let raw_cand_title = text(c.get("title"));
         let (title_has_artist, stripped_cand_title) = split_leading_artist(raw_cand_title, &want_artists);
         let cand_artist = norm(text(c.get("artist")));
+        // A label channel may put the performer after the song, e.g. "Title (Slowed) - Artist".
+        let trailing_artist = [" - ", " – ", " — ", " · "].iter().any(|sep| {
+            raw_cand_title.rsplit_once(sep).is_some_and(|(song, credits)| {
+                base_title(song) == want_title && credits.split([',', '&', ';', '/'])
+                    .any(|name| want_artists.contains(&norm(name)))
+            })
+        });
         if !want_artists.is_empty()
             && !title_has_artist
-            && !want_artists.iter().any(|a| cand_artist.contains(a.as_str()) || a.contains(cand_artist.as_str()))
+            && !trailing_artist
+            && (cand_artist.is_empty() || !want_artists.iter().any(|a| {
+                cand_artist == *a || (a.chars().count() >= 3 && cand_artist.contains(a.as_str()))
+                    || (cand_artist.chars().count() >= 3 && a.contains(cand_artist.as_str()))
+            }))
         {
             continue;
         }
-        let cand_all_w = title_words(raw_cand_title);
-        if VERSION_TAGS.iter().any(|(t, _)| want_w.iter().any(|w| w == t) != cand_all_w.iter().any(|w| w == t)) {
+        let cand_w = title_words(stripped_cand_title);
+        if !recording_version_matches(&want_w, &cand_w) {
             continue;
         }
         let dur = c.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
         let diff = if hint.duration > 0.0 && dur > 0.0 { Some((hint.duration - dur).abs()) } else { None };
         let same_title = base_title(stripped_cand_title) == want_title;
-        let cand_w = title_words(stripped_cand_title);
+        if (trailing_artist || i >= 10) && (!same_title || diff.is_none_or(|d| d > 4.0)) {
+            continue;
+        }
+        if (title_has_artist || trailing_artist) && diff.is_some_and(|d| d > 4.0) {
+            continue;
+        }
         let ok = if same_title {
             diff.is_none_or(|d| d <= 10.0)
         } else {
@@ -1586,32 +1645,63 @@ pub async fn confirm_tracks(ctx: &Ctx, tracks: Vec<Value>) -> Vec<Value> {
     out
 }
 
+fn recording_cache_key(query: &str, hint: Option<&TrackHint<'_>>) -> String {
+    let Some(h) = hint else { return format!("search:{}", query.trim().to_lowercase()) };
+    format!("recording:{:?}:{:?}:{}:{}", h.artist.trim().to_lowercase(), h.title.trim().to_lowercase(),
+        h.duration.round() as u64, query.trim().to_lowercase())
+}
+
 pub async fn page_url_for_hint(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str, hint: Option<&TrackHint<'_>>) -> Result<String, String> {
     if is_direct_stream_url(url) && !is_catalog_id(id) {
         return Ok(url.to_string());
     }
+    lookup_recording(ctx, query, hint, None).await
+}
+
+fn pick_recording(mut found: Vec<Value>, hint: Option<&TrackHint<'_>>, avoid: Option<&str>) -> Option<Value> {
+    if let Some(id) = avoid {
+        found.retain(|c| text(c.get("id")) != id && crate::cache::key_for(text(c.get("url"))) != id);
+    }
+    match hint {
+        Some(h) => exact_match(&found, h).cloned(),
+        None => best_match(&found, None).cloned(),
+    }
+}
+
+async fn lookup_recording(ctx: &Arc<Ctx>, query: &str, hint: Option<&TrackHint<'_>>, avoid: Option<&str>) -> Result<String, String> {
     let q = query.trim();
     if q.is_empty() {
         return Err("could not find the track on YouTube".into());
     }
-    let key = format!("search:{}:{}", q.to_lowercase(), hint.map_or(0, |h| (h.duration / 5.0) as u64));
-    if let Some((exp, u)) = ctx.stream_cache.lock().unwrap().get(&key)
-        && Instant::now() < *exp
-    {
-        return Ok(u.clone());
-    }
-    let found = ytm_search(ctx, q).await.unwrap_or_default();
-    let active_hint = hint.filter(|h| !h.title.trim().is_empty());
-    let mut picked = match active_hint {
-        Some(h) => exact_match(&found, h).cloned(),
-        None => best_match(&found, None).cloned(),
+    let key = recording_cache_key(q, hint);
+    let _guard = if avoid.is_none() {
+        if let Some(u) = cached_stream(ctx, &key) {
+            return Ok(u);
+        }
+        let guard = claim_resolution(ctx, &key).await;
+        if let Some(u) = cached_stream(ctx, &key) {
+            return Ok(u);
+        }
+        guard
+    } else {
+        None
     };
+    let active_hint = hint.filter(|h| !h.title.trim().is_empty());
+    let select = |found| pick_recording(found, active_hint, avoid);
+    let mut picked = select(ytm_search(ctx, q).await.unwrap_or_default());
     if picked.is_none() {
-        let yt_found = ytdlp_search(ctx, "ytsearch", q, 10, "youtube").await;
-        picked = match active_hint {
-            Some(h) => exact_match(&yt_found, h).cloned(),
-            None => best_match(&yt_found, None).cloned(),
-        };
+        let refined = active_hint.map_or_else(|| q.to_string(), |h| recording_query(h, q));
+        let limit = if avoid.is_some() { 40 } else { 25 };
+        picked = select(ytdlp_search(ctx, "ytsearch", &refined, limit, "youtube").await);
+        if picked.is_none() && let Some(h) = active_hint {
+            if avoid.is_some() {
+                let plain = format!("{} {} official audio", h.artist, h.title.replace(['(', ')', '[', ']'], ""));
+                let exclusions = refined.split_whitespace().filter(|s| matches!(*s, "-8d" | "-reverb")).collect::<Vec<_>>().join(" ");
+                picked = select(ytdlp_search(ctx, "ytsearch", &format!("{plain} {exclusions}"), 40, "youtube").await);
+            } else if refined != q {
+                picked = select(ytdlp_search(ctx, "ytsearch", q, 15, "youtube").await);
+            }
+        }
     }
     let first = picked.ok_or(if active_hint.is_some() {
         "No exact match for this track on YouTube Music. Find it through the search so that the right one plays"
@@ -1619,7 +1709,9 @@ pub async fn page_url_for_hint(ctx: &Arc<Ctx>, id: &str, url: &str, query: &str,
         "could not find the track on YouTube"
     })?;
     let page = text(first.get("url")).to_string();
-    insert_stream_cache_with_ttl(ctx, key, page.clone(), STREAM_TTL);
+    if avoid.is_none() {
+        insert_stream_cache_with_ttl(ctx, key, page.clone(), STREAM_TTL);
+    }
     Ok(page)
 }
 
@@ -1630,6 +1722,33 @@ fn cached_stream(ctx: &Ctx, page_url: &str) -> Option<String> {
 }
 
 // Resolves several YouTube pages with ONE yt-dlp start (starting the tool costs more than a page).
+struct ResolvingGuard {
+    ctx: Arc<Ctx>,
+    urls: Vec<String>,
+}
+
+impl Drop for ResolvingGuard {
+    fn drop(&mut self) {
+        let mut busy = self.ctx.resolving.lock().unwrap();
+        for p in &self.urls {
+            busy.remove(p);
+        }
+    }
+}
+
+async fn claim_resolution(ctx: &Arc<Ctx>, key: &str) -> Option<ResolvingGuard> {
+    for _ in 0..80 {
+        if ctx.resolving.lock().unwrap().insert(key.to_string()) {
+            return Some(ResolvingGuard { ctx: ctx.clone(), urls: vec![key.to_string()] });
+        }
+        if cached_stream(ctx, key).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    None
+}
+
 async fn resolve_batch(ctx: &Arc<Ctx>, pages: Vec<String>) {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, BufReader};
@@ -1647,18 +1766,6 @@ async fn resolve_batch(ctx: &Arc<Ctx>, pages: Vec<String>) {
     };
     if todo.is_empty() {
         return;
-    }
-    struct ResolvingGuard {
-        ctx: Arc<Ctx>,
-        urls: Vec<String>,
-    }
-    impl Drop for ResolvingGuard {
-        fn drop(&mut self) {
-            let mut busy = self.ctx.resolving.lock().unwrap();
-            for p in &self.urls {
-                busy.remove(p);
-            }
-        }
     }
     let _guard = ResolvingGuard { ctx: ctx.clone(), urls: todo.clone() };
 
@@ -1737,7 +1844,10 @@ pub async fn prefetch(ctx: Arc<Ctx>, tracks: Vec<Value>) {
         if !id.is_empty() && crate::cache::find(&ctx, id).is_some() {
             continue;
         }
-        let query = format!("{} {}", text(t.get("artist")), text(t.get("title")));
+        let query = match text(t.get("searchQuery")).trim() {
+            "" => format!("{} {}", text(t.get("artist")), text(t.get("title"))),
+            q => q.to_string(),
+        };
         let hint = TrackHint { artist: text(t.get("artist")), title: text(t.get("title")), duration: t.get("duration").and_then(Value::as_f64).unwrap_or(0.0) };
         let Ok(page) = page_url_for_hint(&ctx, id, text(t.get("url")), &query, Some(&hint)).await else { continue };
         if crate::cache::find(&ctx, &crate::cache::key_for(&page)).is_some() || cached_stream(&ctx, &page).is_some() {
@@ -1768,20 +1878,9 @@ async fn resolve_direct_inner(ctx: &Arc<Ctx>, page_url: &str, force_refresh: boo
     } else if let Some(u) = cached_stream(ctx, page_url) {
         return Ok(u);
     }
-    if !force_refresh {
-        // A background preparation of this page may already be running: wait for it instead of starting the tool twice.
-        for _ in 0..80 {
-            if !ctx.resolving.lock().unwrap().contains(page_url) {
-                break;
-            }
-            if let Some(u) = cached_stream(ctx, page_url) {
-                return Ok(u);
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        if let Some(u) = cached_stream(ctx, page_url) {
-            return Ok(u);
-        }
+    let _guard = if force_refresh { None } else { claim_resolution(ctx, page_url).await };
+    if !force_refresh && let Some(u) = cached_stream(ctx, page_url) {
+        return Ok(u);
     }
     let ctx2 = ctx.clone();
     let url = page_url.to_string();
@@ -1823,14 +1922,15 @@ pub async fn stream_info(ctx: &Arc<Ctx>, q: &std::collections::HashMap<String, S
     let query = if !get("q").is_empty() { get("q") } else { format!("{} {}", get("artist"), get("title")) };
     let (h_artist, h_title) = (get("artist"), get("title"));
     let dur_hint = get("duration").parse::<f64>().unwrap_or(0.0);
-    let needs_lookup = !has_direct_url || is_catalog_id(&get("id"));
+    let avoid = q.get("avoidId").map(String::as_str).filter(|id| force_ytdlp && valid_video_id(id) && !h_title.trim().is_empty());
+    let needs_lookup = !has_direct_url || is_catalog_id(&get("id")) || avoid.is_some();
     if needs_lookup {
+        let hint = TrackHint { artist: &h_artist, title: &h_title, duration: dur_hint };
         if force_ytdlp {
-            let search_key = format!("search:{}:{}", query.trim().to_lowercase(), (dur_hint / 5.0) as u64);
+            let search_key = recording_cache_key(&query, Some(&hint));
             ctx.stream_cache.lock().unwrap().remove(&search_key);
         }
-        let hint = TrackHint { artist: &h_artist, title: &h_title, duration: dur_hint };
-        url = page_url_for_hint(ctx, &get("id"), "", &query, Some(&hint)).await?;
+        url = lookup_recording(ctx, &query, Some(&hint), avoid).await?;
         // The track may already be saved for offline under its YouTube id.
         if !for_share
             && !force_ytdlp
@@ -1851,14 +1951,7 @@ pub async fn stream_info(ctx: &Arc<Ctx>, q: &std::collections::HashMap<String, S
                     || low_err.contains("private video"));
             if can_fallback_meta {
                 let hint = TrackHint { artist: &h_artist, title: &h_title, duration: dur_hint };
-                let mut cands = ytm_search(ctx, query.trim()).await.unwrap_or_default();
-                cands.retain(|c| text(c.get("url")) != url);
-                let mut alt = exact_match(&cands, &hint).map(|c| text(c.get("url")).to_string());
-                if alt.is_none() {
-                    let mut yt_cands = ytdlp_search(ctx, "ytsearch", query.trim(), 10, "youtube").await;
-                    yt_cands.retain(|c| text(c.get("url")) != url);
-                    alt = exact_match(&yt_cands, &hint).map(|c| text(c.get("url")).to_string());
-                }
+                let alt = lookup_recording(ctx, &query, Some(&hint), Some(&crate::cache::key_for(&url))).await.ok();
                 if let Some(alt_url) = alt.filter(|u| is_direct_stream_url(u))
                     && let Ok(alt_raw) = resolve_direct_inner(ctx, &alt_url, force_ytdlp).await
                 {
@@ -2610,6 +2703,52 @@ mod tests {
             stream_ttl_for_url("https://soundcloud.com/a/b", &sc_signed, now),
             Duration::from_secs(600)
         );
+    }
+
+    #[test]
+    fn public_playlist_resolves_credits_after_title_and_keeps_the_version() {
+        let h = TrackHint { artist: "Repsaj", title: "MONTAGEM BAILÃO (Slowed)", duration: 116.0 };
+        assert_eq!(recording_query(&h, "old"), r#""Repsaj" "MONTAGEM BAILÃO" "Slowed" -reverb -8d"#);
+        let mut results = vec![
+            json!({"title":"MONTAGEM BAILÃO (Slowed)", "artist":"Another Artist", "duration":116}),
+            json!({"title":"Re - MONTAGEM BAILÃO (Slowed)", "artist":"Another Artist", "duration":116}),
+            json!({"title":"Repsaj - MONTAGEM BAILÃO (Slowed + Reverb)", "artist":"Channel", "duration":117}),
+            json!({"title":"Repsaj - MONTAGEM BAILÃO (Perfect Slowed + Slowed)", "artist":"Channel", "duration":110}),
+            json!({"title":"MONTAGEM BAILÃO (Slowed) - Repsaj", "artist":"Channel", "duration":343}),
+        ];
+        assert!(exact_match(&results, &h).is_none());
+        results.push(json!({"id":"right","title":"MONTAGEM BAILÃO (Slowed) - Repsaj", "artist":"Channel", "duration":117}));
+        assert_eq!(exact_match(&results, &h).unwrap()["id"], "right");
+    }
+
+    #[test]
+    fn failed_recording_is_excluded_even_when_it_is_the_top_result() {
+        let h = TrackHint { artist: "Artist", title: "Song (Ultra Slowed)", duration: 104.0 };
+        let mut results = vec![
+            json!({"id":"aaaaaaaaaaa","artist":"Artist","title":"Song (Ultra Slowed)","duration":104}),
+            json!({"url":"https://www.youtube.com/watch?v=aaaaaaaaaaa","artist":"Artist","title":"Song (Ultra Slowed)","duration":104}),
+            json!({"id":"bbbbbbbbbbb","artist":"Artist","title":"Song (Slowed)","duration":104}),
+        ];
+        assert!(pick_recording(results.clone(), Some(&h), Some("aaaaaaaaaaa")).is_none());
+        results.push(json!({"id":"ccccccccccc","artist":"Label","title":"Song (Ultra Slowed) — Artist","duration":106}));
+        assert_eq!(pick_recording(results, Some(&h), Some("aaaaaaaaaaa")).unwrap()["id"], "ccccccccccc");
+    }
+
+    #[test]
+    fn wider_search_finds_late_matches_without_playing_modified_audio() {
+        let h = TrackHint { artist:"MXZI", title:"MONTAGEM TOMADA (Ultra Slowed)", duration:106.0 };
+        let mut results = vec![json!({"title":"MONTAGEM TOMADA (8D Ultra Slowed)", "artist":"MXZI", "duration":107}); 19];
+        results[0] = json!({"title":"MONTAGEM TOMADA (Super Slowed)", "artist":"MXZI", "duration":106});
+        results[1] = json!({"title":"MONTAGEM TOMADA (Ultra Slowed)", "artist":"", "duration":106});
+        results[2] = json!({"title":"MONTAGEM TOMADA (Ultra Slowed)", "artist":"MXZI", "duration":300});
+        assert!(exact_match(&results, &h).is_none());
+        results.push(json!({"id":"late","title":"MXZI - MONTAGEM TOMADA (Ultra Slowed)", "artist":"Channel", "duration":108}));
+        assert_eq!(exact_match(&results, &h).unwrap()["id"], "late");
+        let other = TrackHint { artist:"MXZI", title:"MONTAGEM TOMADA (Slowed)", duration:106.0 };
+        assert_ne!(recording_cache_key("same", Some(&h)), recording_cache_key("same", Some(&other)));
+        assert_ne!(recording_cache_key("same", Some(&h)), recording_cache_key("same", None));
+        let regular = TrackHint { artist:"Artist", title:"Song", duration:123.0 };
+        assert_eq!(recording_query(&regular, "Artist Song"), "Artist Song");
     }
 
     #[test]

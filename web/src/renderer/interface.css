@@ -111,7 +111,7 @@ body:not(.mini) #right-panel:not(.hidden) {
 body.wave-view:not(.wave-rp-open) #right-panel:not(.hidden) { display:none!important }
 #right-panel.hidden { visibility:hidden }
 #right-panel #panel-resize-edge { left:0; width:8px; touch-action:none; cursor:ew-resize }
-#right-panel .right-panel-header { position:relative!important; inset:auto!important; flex:none; height:44px; padding:0 10px 0 16px!important; justify-content:space-between!important; pointer-events:auto!important; font-size:15px }
+#right-panel .right-panel-header { position:relative!important; inset:auto!important; z-index:2!important; flex:none; height:44px; padding:0 10px 0 16px!important; justify-content:space-between!important; pointer-events:auto!important; font-size:15px }
 #right-panel .right-panel-header-actions:empty { display:none!important }
 #btn-close-right-panel { font-size:22px; line-height:1; padding:0; width:38px; background:none }
 .ui-panel-scroll { overflow:auto; min-height:0; flex:1; padding:0 14px 20px; scrollbar-width:thin; scrollbar-color:var(--ui-hover) transparent }
@@ -288,8 +288,8 @@ html[data-ui-style=glass] #hw-mixes .hw-mix { background:linear-gradient(120deg,
 html.force-reduced-motion :is(.ui-button,.ui-controls,#right-panel,.hw-stack) { transition:none!important }
 
 
-#btn-repeat.ui-repeat-one { position:relative }
-#btn-repeat.ui-repeat-one::before { content:'1'; position:absolute; right:0; top:0; font:700 11px/15px system-ui; width:15px; border-radius:50%; color:var(--md-sys-color-on-primary); background:var(--ui-accent) }
+:is(#btn-repeat,#btn-tvk-repeat).ui-repeat-one { position:relative }
+:is(#btn-repeat,#btn-tvk-repeat).ui-repeat-one::before { content:'1'; position:absolute; right:0; top:0; font:700 11px/15px system-ui; width:15px; border-radius:50%; color:var(--md-sys-color-on-primary); background:var(--ui-accent) }
 html[data-ui-style=minimal] :is(#home-ambient,#ambient-glow-backdrop),html[data-ui-style=minimal] .hw-stack::after { display:none!important }
 html[data-ui-style=minimal] #hw-mixes .hw-mix :is(strong,small) { max-width:60% }
 html[data-ui-style=minimal] #hw-mixes .hw-stack { mask-image:linear-gradient(100deg,transparent 56%,#000 78%) }

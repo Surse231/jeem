@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="profile-wave.css">
   <link rel="stylesheet" href="social.css">
   <link rel="stylesheet" href="menus.css">
+  <script src="profile-store.js"></script>
   <script src="interface.js"></script>
   <script>JeemUI.sync()</script>
   <script>if (/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')) document.documentElement.classList.add('platform-darwin');</script>
@@ -637,7 +638,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
           <div class="playlist-meta">
             <span class="playlist-type-badge">Playlist</span>
             <div class="playlist-title-edit-row"><h2 id="playlist-detail-title">Playlist title</h2><button type="button" class="sp-quiet-icon-btn playlist-edit-pencil-btn" id="btn-edit-playlist-title" title="Rename playlist" aria-label="Rename playlist"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg></button></div>
-            <div id="playlist-detail-desc" class="playlist-inline-desc" data-placeholder="Add a description..." style="display: none !important;"></div>
+            <div id="playlist-detail-desc" class="playlist-inline-desc" role="textbox" aria-multiline="true" aria-label="Playlist description" data-placeholder="Add a description..."></div>
             <span class="view-subtitle" id="playlist-detail-count">0 tracks</span>
             <div class="action-bar playlist-actions">
               <select class="pill-select" id="playlist-sort" title="Sort playlist" aria-label="Sort playlist" style="display:none">
@@ -669,7 +670,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <input type="text" class="view-search-input" id="playlist-search-input" placeholder="Search in playlist..." autocomplete="off">
           </div>
           <div class="m3-dropdown" id="playlist-sort-dropdown">
-            <button class="m3-dropdown-trigger" id="playlist-sort-trigger" type="button">
+            <button class="m3-dropdown-trigger" id="playlist-sort-trigger" type="button" title="Sort playlist" aria-label="Sort playlist">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg><span id="playlist-sort-label" style="display:none">Manual order</span>
             </button>
             <div class="m3-dropdown-menu" id="playlist-sort-menu">
@@ -794,7 +795,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         </div>
       </section>
 
-      <section class="content-view" id="view-settings">
+      <section class="content-view" id="view-settings" role="dialog" aria-modal="true" aria-label="Settings" tabindex="-1">
         <div class="settings-view">
           <h2 class="section-title">Settings</h2>
 
@@ -802,7 +803,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <nav class="settings-nav" id="settings-nav">
           <div class="settings-search-box">
             <svg class="settings-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input type="text" id="settings-search-input" placeholder="Search settings..." data-i18n-attr="placeholder" autocomplete="off">
+            <input type="text" id="settings-search-input" aria-label="Search settings..." placeholder="Search settings..." data-i18n-attr="placeholder,aria-label" autocomplete="off">
             <button type="button" class="search-clear-btn hidden" id="settings-search-clear" title="Clear"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
           </div>
               <button type="button" class="settings-nav-btn active" data-cat="general">
@@ -1005,7 +1006,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                 <span class="setting-name" data-i18n>Icon roundness & weight</span>
                 <div style="display:flex;align-items:center;gap:12px;">
                   <span style="font-size:12px;color:var(--md-sys-color-outline);" data-i18n>Filled</span>
-                  <button type="button" class="effect-switch-btn" id="btn-icon-filled"><span class="thumb"></span></button>
+                  <button type="button" class="effect-switch-btn" id="btn-icon-filled" aria-label="Filled"><span class="thumb"></span></button>
                 </div>
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:6px;">
@@ -1014,14 +1015,14 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                     <span data-i18n>Roundness</span>
                     <span id="val-icon-roundness">Rounded</span>
                   </div>
-                  <input type="range" class="pill-range" id="slider-icon-roundness" min="0" max="2" step="1" value="2">
+                  <input type="range" class="pill-range" id="slider-icon-roundness" aria-label="Roundness" min="0" max="2" step="1" value="2">
                 </div>
                 <div>
                   <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--md-sys-color-outline);margin-bottom:4px;">
                     <span data-i18n>Weight</span>
                     <span id="val-icon-weight">400</span>
                   </div>
-                  <input type="range" class="pill-range" id="slider-icon-weight" min="100" max="700" step="50" value="400">
+                  <input type="range" class="pill-range" id="slider-icon-weight" aria-label="Weight" min="100" max="700" step="50" value="400">
                 </div>
               </div>
             </div>
@@ -1364,7 +1365,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                     <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                       <div style="display: flex; flex-direction: column; gap: 2px;">
                         <span class="setting-name" data-i18n>Export Jeem account (.rfacc)</span>
-                        <span class="setting-hint" data-i18n>Save your profile, playlists, favorites, history, and settings to a file</span>
+                        <span class="setting-hint" data-i18n>Save your profile, playlists, favorites, history and settings without service credentials. Keep this file private.</span>
                       </div>
                       <button type="button" class="btn-pill-primary acc-btn" id="btn-acc-export-rfacc">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -1376,7 +1377,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                     <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                       <div style="display: flex; flex-direction: column; gap: 2px;">
                         <span class="setting-name" data-i18n>Import Jeem account (.rfacc)</span>
-                        <span class="setting-hint" data-i18n>Restore your entire Jeem account from a .rfacc backup file</span>
+                        <span class="setting-hint" data-i18n>Restore your profile from a .rfacc file. Service sign-ins stay on this device.</span>
                       </div>
                       <button type="button" class="btn-outline-pill acc-btn" id="btn-acc-import-rfacc">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -2021,7 +2022,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <div class="setting-item" id="card-spotify-import">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                 <div style="display: flex; align-items: center; gap: 12px;">
-                  <img class="brand-icon-img" src="https://cdn.simpleicons.org/spotify/1ED760" alt="Spotify" width="24" height="24" referrerpolicy="no-referrer" />
+                  <img class="brand-icon-img" src="../../assets/services/spotify.svg" alt="" width="24" height="24" />
                   <span class="setting-name" data-i18n-fixed>Spotify</span>
                 </div>
                 <button class="btn-pill-primary" id="btn-open-spotify-import" type="button">Import</button>
@@ -2031,7 +2032,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <div class="setting-item" id="card-yt-import">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                 <div style="display: flex; align-items: center; gap: 12px;">
-                  <img class="brand-icon-img" src="https://cdn.simpleicons.org/youtube/FF0000" alt="YouTube" width="24" height="24" referrerpolicy="no-referrer" />
+                  <img class="brand-icon-img" src="../../assets/services/youtube.svg" alt="" width="24" height="24" />
                   <span class="setting-name" data-i18n-fixed>YouTube</span>
                 </div>
                 <button class="btn-pill-primary btn-open-link-import" id="btn-open-link-import" data-platform="youtube" type="button">Import</button>
@@ -2041,7 +2042,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <div class="setting-item" id="card-ytm-import">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                 <div style="display: flex; align-items: center; gap: 12px;">
-                  <img class="brand-icon-img" src="https://cdn.simpleicons.org/youtubemusic/FF0000" alt="YouTube Music" width="24" height="24" referrerpolicy="no-referrer" />
+                  <img class="brand-icon-img" src="../../assets/services/youtubemusic.svg" alt="" width="24" height="24" />
                   <span class="setting-name" data-i18n-fixed>YouTube Music</span>
                 </div>
                 <button class="btn-pill-primary btn-open-link-import" id="btn-open-ytm-import" data-platform="ytmusic" type="button">Import</button>
@@ -2051,7 +2052,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <div class="setting-item" id="card-sc-import">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                 <div style="display: flex; align-items: center; gap: 12px;">
-                  <img class="brand-icon-img" src="https://cdn.simpleicons.org/soundcloud/FF5500" alt="SoundCloud" width="24" height="24" referrerpolicy="no-referrer" />
+                  <img class="brand-icon-img" src="../../assets/services/soundcloud.svg" alt="" width="24" height="24" />
                   <span class="setting-name" data-i18n-fixed>SoundCloud</span>
                 </div>
                 <button class="btn-pill-primary btn-open-link-import" id="btn-open-sc-import" data-platform="soundcloud" type="button">Import</button>
@@ -2061,7 +2062,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <div class="setting-item" id="card-apple-import">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                 <div style="display: flex; align-items: center; gap: 12px;">
-                  <img class="brand-icon-img" src="https://cdn.simpleicons.org/applemusic/FA243C" alt="Apple Music" width="24" height="24" referrerpolicy="no-referrer" />
+                  <img class="brand-icon-img" src="../../assets/services/applemusic.svg" alt="" width="24" height="24" />
                   <span class="setting-name" data-i18n-fixed>Apple Music</span>
                 </div>
                 <button class="btn-pill-primary" id="btn-open-apple-import" type="button">Import</button>
@@ -2071,7 +2072,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <div class="setting-item" id="card-deezer-import">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                 <div style="display: flex; align-items: center; gap: 12px;">
-                  <img class="brand-icon-img" src="https://cdn.simpleicons.org/deezer/A238FF" alt="Deezer" width="24" height="24" referrerpolicy="no-referrer" />
+                  <img class="brand-icon-img" src="../../assets/services/deezer.svg" alt="" width="24" height="24" />
                   <span class="setting-name" data-i18n-fixed>Deezer</span>
                 </div>
                 <button class="btn-pill-primary btn-open-link-import" id="btn-open-deezer-import" data-platform="deezer" type="button">Import</button>
@@ -2081,7 +2082,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <div class="setting-item" id="card-yandex-import">
               <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
                 <div style="display: flex; align-items: center; gap: 12px;">
-                  <img class="brand-icon-img" src="https://www.vectorlogo.zone/logos/yandex/yandex-icon.svg" alt="Yandex Music" width="24" height="24" referrerpolicy="no-referrer" />
+                  <img class="brand-icon-img" src="../../assets/services/yandex.svg" alt="" width="24" height="24" />
                   <span class="setting-name" data-i18n-fixed>Yandex Music</span>
                 </div>
                 <button class="btn-pill-primary btn-open-link-import" id="btn-open-yandex-import" data-platform="yandex" type="button">Import</button>
@@ -2112,15 +2113,6 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
               </div>
             </div>
 
-            <div class="setting-item" id="card-json-import">
-              <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                  <img class="brand-icon-img" src="https://cdn.simpleicons.org/json/9E9AA8" alt="JSON" width="24" height="24" referrerpolicy="no-referrer" />
-                  <span class="setting-name">JSON Playlist</span>
-                </div>
-                <button class="btn-pill-primary" id="btn-open-json-import" type="button">Import</button>
-              </div>
-            </div>
             </div>
           </div>
 
@@ -2129,7 +2121,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <span class="settings-section-title">Storage</span>
 
             <div class="m3-group">
-            <div class="setting-item clickable clear-cache-row" id="btn-open-clear-cache">
+            <div class="setting-item clickable clear-cache-row" id="btn-open-clear-cache" role="button" tabindex="0">
               <div class="setting-item-top" style="cursor: pointer; align-items: center;">
                 <div style="display: flex; align-items: center; gap: 12px;">
                   <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--md-sys-color-surface-container-high); display: flex; align-items: center; justify-content: center; color: var(--md-sys-color-primary);">
@@ -2247,35 +2239,6 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
               </div>
             </div>
 
-            <div class="setting-item" id="export-account-item">
-              <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                  <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--md-sys-color-surface-container-high); display: flex; align-items: center; justify-content: center; color: var(--md-sys-color-primary);">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                  </div>
-                  <div style="display: flex; flex-direction: column;">
-                    <span class="setting-name">Export Jeem account (.rfacc)</span>
-                    <span class="setting-hint" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Backup full library, playlists, settings and history</span>
-                  </div>
-                </div>
-                <button type="button" class="btn-outline-pill" id="btn-export-account" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1)); flex-shrink: 0;">Export</button>
-              </div>
-            </div>
-
-            <div class="setting-item" id="import-account-item">
-              <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                  <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--md-sys-color-surface-container-high); display: flex; align-items: center; justify-content: center; color: var(--md-sys-color-primary);">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                  </div>
-                  <div style="display: flex; flex-direction: column;">
-                    <span class="setting-name">Import Jeem account (.rfacc)</span>
-                    <span class="setting-hint" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Restore entire account from encrypted binary backup</span>
-                  </div>
-                </div>
-                <button type="button" class="btn-outline-pill" id="btn-import-account" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1)); flex-shrink: 0;">Import</button>
-              </div>
-            </div>
             </div>
           </div>
 
@@ -2642,7 +2605,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                   </div>
                   <div style="display: flex; flex-direction: column;">
                     <span class="setting-name">Jeem</span>
-                    <span id="about-version" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Version 0.7.2</span>
+                    <span id="about-version" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Version 0.7.3</span>
                   </div>
                 </div>
                 <button type="button" class="btn-pill-primary" id="btn-check-updates" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));">Check for updates</button>
@@ -2656,13 +2619,6 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                   <span class="setting-desc setting-hint">Jeem is free. If you like it, you can thank the author with a donation</span>
                 </div>
                 <button class="btn-pill-primary" id="btn-donate" type="button" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));">Donate</button>
-              </div>
-            </div>
-
-            <div class="setting-item">
-              <div class="setting-item-top" style="align-items: center; justify-content: space-between;">
-                <span class="setting-name">Keyboard shortcuts</span>
-                <button class="btn-outline-pill" id="btn-open-shortcuts" type="button" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));">Keyboard shortcuts</button>
               </div>
             </div>
 
@@ -2689,7 +2645,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
               </svg>
               Jeem
             </span>
-            <span class="settings-version-tag">v0.7.2</span>
+            <span class="settings-version-tag">v0.7.3</span>
           </div>
             </div>
           </div>
@@ -2855,7 +2811,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
           <svg id="volume-muted-icon" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>
         </button>
         <div class="volume-slider-wrapper">
-          <input type="range" class="pill-range volume-range" id="volume-slider" min="0" max="1" step="0.01" value="0.5">
+          <input type="range" class="pill-range volume-range" id="volume-slider" min="0" max="1" step="0.01" value="0.5" aria-label="Volume">
         </div>
       </div>
       <button type="button" id="ui-more" class="ui-button" title="More options" aria-label="More options" aria-haspopup="menu">&#8226;&#8226;&#8226;</button>
@@ -3248,9 +3204,9 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     </div>
   </div>
 
-  <div class="modal-backdrop hidden" id="delete-playlist-modal" role="dialog" aria-modal="true">
+  <div class="modal-backdrop hidden" id="delete-playlist-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-playlist-title" aria-describedby="delete-playlist-msg">
     <div class="dialog-card">
-      <h3>Delete playlist</h3>
+      <h3 id="delete-playlist-title">Delete playlist</h3>
       <p id="delete-playlist-msg" style="margin: 0 0 16px; color: var(--md-sys-color-on-surface-variant); font-size: calc(14px * var(--font-scale, 1));">Delete this playlist?</p>
       <div class="dialog-actions">
         <button type="button" class="btn-outline-pill" id="btn-cancel-delete-playlist">Cancel</button>
@@ -3296,7 +3252,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
 
       <div class="setting-item" style="margin-top: 4px;">
         <div class="setting-item-top">
-          <span class="setting-name">Speed</span>
+          <label class="setting-name" for="slider-mesh-speed">Speed</label>
           <span class="setting-value" id="val-mesh-speed">0 (static)</span>
         </div>
         <input type="range" class="pill-range" id="slider-mesh-speed" min="0" max="100" step="1" value="0">
@@ -3305,7 +3261,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
 
       <div class="setting-item">
         <div class="setting-item-top">
-          <span class="setting-name">Blur</span>
+          <label class="setting-name" for="slider-mesh-blur">Blur</label>
           <span class="setting-value" id="val-mesh-blur">0px</span>
         </div>
         <input type="range" class="pill-range" id="slider-mesh-blur" min="0" max="60" step="2" value="0">
@@ -3395,42 +3351,42 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
       <div id="cpm-pane-import" class="hidden">
         <button type="button" class="cpm-service-row" id="btn-cpm-spotify">
           <div style="display: flex; align-items: center; gap: 12px;">
-            <img src="https://cdn.simpleicons.org/spotify/1ED760" width="24" height="24" alt="Spotify" referrerpolicy="no-referrer" />
+            <img src="../../assets/services/spotify.svg" width="24" height="24" alt="" />
             <span>Spotify</span>
           </div>
           <span class="cpm-chevron" aria-hidden="true">›</span>
         </button>
         <button type="button" class="cpm-service-row btn-open-link-import" data-platform="ytmusic">
           <div style="display: flex; align-items: center; gap: 12px;">
-            <img src="https://cdn.simpleicons.org/youtubemusic/FF0000" width="24" height="24" alt="YouTube Music" referrerpolicy="no-referrer" />
+            <img src="../../assets/services/youtubemusic.svg" width="24" height="24" alt="" />
             <span>YouTube Music</span>
           </div>
           <span class="cpm-chevron" aria-hidden="true">›</span>
         </button>
         <button type="button" class="cpm-service-row btn-open-link-import" data-platform="soundcloud">
           <div style="display: flex; align-items: center; gap: 12px;">
-            <img src="https://cdn.simpleicons.org/soundcloud/FF5500" width="24" height="24" alt="SoundCloud" referrerpolicy="no-referrer" />
+            <img src="../../assets/services/soundcloud.svg" width="24" height="24" alt="" />
             <span>SoundCloud</span>
           </div>
           <span class="cpm-chevron" aria-hidden="true">›</span>
         </button>
         <button type="button" class="cpm-service-row" id="btn-cpm-apple">
           <div style="display: flex; align-items: center; gap: 12px;">
-            <img src="https://cdn.simpleicons.org/applemusic/FA243C" width="24" height="24" alt="Apple Music" referrerpolicy="no-referrer" />
+            <img src="../../assets/services/applemusic.svg" width="24" height="24" alt="" />
             <span>Apple Music</span>
           </div>
           <span class="cpm-chevron" aria-hidden="true">›</span>
         </button>
         <button type="button" class="cpm-service-row btn-open-link-import" data-platform="deezer">
           <div style="display: flex; align-items: center; gap: 12px;">
-            <img src="https://cdn.simpleicons.org/deezer/A238FF" width="24" height="24" alt="Deezer" referrerpolicy="no-referrer" />
+            <img src="../../assets/services/deezer.svg" width="24" height="24" alt="" />
             <span>Deezer</span>
           </div>
           <span class="cpm-chevron" aria-hidden="true">›</span>
         </button>
         <button type="button" class="cpm-service-row btn-open-link-import" data-platform="yandex">
           <div style="display: flex; align-items: center; gap: 12px;">
-            <img src="https://www.vectorlogo.zone/logos/yandex/yandex-icon.svg" width="24" height="24" alt="Yandex Music" referrerpolicy="no-referrer" />
+            <img src="../../assets/services/yandex.svg" width="24" height="24" alt="" />
             <span>Yandex Music</span>
           </div>
           <span class="cpm-chevron" aria-hidden="true">›</span>
@@ -3828,29 +3784,29 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         <div class="setting-item" style="display: flex; flex-direction: column; gap: 10px;">
           <div class="setting-item-top" style="display: flex; align-items: center; justify-content: space-between;">
             <div style="display: flex; flex-direction: column; min-width: 0;">
-              <span class="setting-name" style="font-weight: 500;">Custom banner effects</span>
+              <label class="setting-name" for="btn-track-banner-custom-fx" style="font-weight: 500;">Custom banner effects</label>
               <span class="setting-hint" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-on-surface-variant);">Per-track blur, opacity and fade</span>
             </div>
-            <button type="button" class="effect-switch-btn" id="btn-track-banner-custom-fx"><span class="thumb"></span></button>
+            <button type="button" class="effect-switch-btn" id="btn-track-banner-custom-fx" role="switch" aria-checked="false" aria-controls="track-banner-fx-controls"><span class="thumb"></span></button>
           </div>
           <div id="track-banner-fx-controls" style="display: flex; flex-direction: column; gap: 10px;">
             <div class="setting-subitem">
               <div class="setting-item-top" style="display: flex; justify-content: space-between; align-items: center;">
-                <span class="setting-name" style="font-size: calc(13px * var(--font-scale, 1));">Banner blur</span>
+                <label class="setting-name" for="slider-track-banner-blur" style="font-size: calc(13px * var(--font-scale, 1));">Banner blur</label>
                 <span class="setting-value" id="val-track-banner-blur">3px</span>
               </div>
               <input type="range" class="pill-range" id="slider-track-banner-blur" min="0" max="20" step="1" value="3">
             </div>
             <div class="setting-subitem">
               <div class="setting-item-top" style="display: flex; justify-content: space-between; align-items: center;">
-                <span class="setting-name" style="font-size: calc(13px * var(--font-scale, 1));">Banner opacity</span>
+                <label class="setting-name" for="slider-track-banner-opacity" style="font-size: calc(13px * var(--font-scale, 1));">Banner opacity</label>
                 <span class="setting-value" id="val-track-banner-opacity">100%</span>
               </div>
               <input type="range" class="pill-range" id="slider-track-banner-opacity" min="10" max="100" step="5" value="100">
             </div>
             <div class="setting-subitem">
               <div class="setting-item-top" style="display: flex; justify-content: space-between; align-items: center;">
-                <span class="setting-name" style="font-size: calc(13px * var(--font-scale, 1));">Banner fade</span>
+                <label class="setting-name" for="slider-track-banner-fade" style="font-size: calc(13px * var(--font-scale, 1));">Banner fade</label>
                 <span class="setting-value" id="val-track-banner-fade">100%</span>
               </div>
               <input type="range" class="pill-range" id="slider-track-banner-fade" min="10" max="100" step="2" value="100">
@@ -3876,10 +3832,10 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
       <p class="shortcuts-hint" data-i18n>Click any binding and press a key or combo. Esc cancels.</p>
       <div class="shortcuts-global-bar hidden" id="shortcuts-global-bar">
         <div class="shortcuts-global-bar-copy">
-          <span class="shortcuts-global-bar-title" data-i18n>Enable global shortcuts</span>
+          <label class="shortcuts-global-bar-title" for="btn-modal-global-shortcuts" data-i18n>Enable global shortcuts</label>
           <span class="shortcuts-global-bar-desc" data-i18n>Works even when Jeem is minimized or in background</span>
         </div>
-        <button type="button" class="effect-switch-btn" id="btn-modal-global-shortcuts"><span class="thumb"></span></button>
+        <button type="button" class="effect-switch-btn" id="btn-modal-global-shortcuts" role="switch" aria-checked="false"><span class="thumb"></span></button>
       </div>
       <div class="shortcuts-list" id="shortcuts-list"></div>
       <div class="shortcuts-footer">
@@ -4045,11 +4001,11 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     </div>
   </div>
 
-  <div class="modal-backdrop ota-update-backdrop hidden" id="update-modal" role="dialog" aria-modal="true">
+  <div class="modal-backdrop ota-update-backdrop hidden" id="update-modal" role="dialog" aria-modal="true" aria-labelledby="update-version-badge">
     <div class="ota-update-sheet" id="update-sheet-card">
       <div class="ota-update-time" id="update-release-time">Just now</div>
       <div class="ota-update-top-row">
-        <span class="ota-update-version" id="update-version-badge">v0.7.2</span>
+        <span class="ota-update-version" id="update-version-badge">v0.7.3</span>
         <div class="ota-update-actions">
           <button class="ota-btn-update" id="btn-update-now" type="button" data-i18n>Update</button>
           <button class="ota-btn-ignore" id="btn-update-later" type="button" data-i18n>Ignore</button>
@@ -4132,7 +4088,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     <div class="tvk-panel" id="tvk-panel">
       <div class="tvk-panel-inner" id="tvk-panel-inner">
         <div class="tvk-row">
-          <label class="tvk-label" for="tvk-font">Font</label>
+          <label class="tvk-label" id="tvk-font-caption" for="tvk-font-trigger">Font</label>
           <select class="pill-select" id="tvk-font" style="display:none">
             <option value="inherit">Default</option>
             <option value="-apple-system, BlinkMacSystemFont, &quot;SF Pro Display&quot;, &quot;SF Pro Text&quot;, &quot;Helvetica Neue&quot;, sans-serif">SF Pro</option>
@@ -4142,7 +4098,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <option value="'Arial Narrow', 'Roboto Condensed', sans-serif">Condensed</option>
           </select>
           <div class="m3-dropdown" id="tvk-font-dropdown">
-            <button class="m3-dropdown-trigger" id="tvk-font-trigger" type="button">
+            <button class="m3-dropdown-trigger" id="tvk-font-trigger" type="button" aria-labelledby="tvk-font-caption tvk-font-label" aria-controls="tvk-font-menu" aria-expanded="false">
               <span class="m3-dropdown-label" id="tvk-font-label">Default</span>
               <svg class="m3-dropdown-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
@@ -4313,7 +4269,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         </div>
         <div class="tvk-progress-row" id="tvk-progress-row">
           <span class="time-label" id="tvk-time-current">0:00</span>
-          <input type="range" class="pill-range" id="tvk-seek-slider" min="0" max="1000" step="1" value="0">
+          <input type="range" class="pill-range" id="tvk-seek-slider" min="0" max="1000" step="1" value="0" aria-label="Playback position">
           <span class="time-label" id="tvk-time-duration">0:00</span>
         </div>
         <div class="tvk-volume-row" id="tvk-volume-row">
@@ -4321,7 +4277,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <svg id="tvk-volume-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
             <svg id="tvk-volume-muted-icon" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>
           </button>
-          <input type="range" class="pill-range" id="tvk-volume-slider" min="0" max="1" step="0.01" value="0.5">
+          <input type="range" class="pill-range" id="tvk-volume-slider" min="0" max="1" step="0.01" value="0.5" aria-label="Volume">
         </div>
         <div class="tvk-rate-row" id="tvk-rate-row">
           <button type="button" class="control-btn tvk-rate-btn hidden" id="btn-tvk-dislike" title="Not for me" aria-label="Not for me">
@@ -4349,9 +4305,9 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     </div>
   </div>
 
-  <div class="modal-backdrop hidden" id="profile-edit-modal" role="dialog" aria-modal="true">
+  <div class="modal-backdrop hidden" id="profile-edit-modal" role="dialog" aria-modal="true" aria-labelledby="profile-edit-title">
     <div class="dialog-card profile-edit-card">
-      <h3 style="margin: 0 0 14px;" data-i18n>Edit profile</h3>
+      <h3 id="profile-edit-title" style="margin: 0 0 14px;" data-i18n>Edit profile</h3>
       <label class="profile-edit-label" for="profile-edit-nick" data-i18n>Nickname</label>
       <input type="text" id="profile-edit-nick" class="profile-edit-input" maxlength="32" placeholder="User" autocomplete="off" />
       <span class="profile-edit-label" data-i18n>Avatar</span>
@@ -4369,20 +4325,21 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         <button type="button" class="btn-outline-pill" id="btn-profile-banner-reset" style="display:none"><span data-i18n>Reset banner</span></button>
       </div>
       <div class="dialog-actions" style="display: flex; justify-content: flex-end; margin-top: 18px;">
+        <button type="button" class="btn-outline-pill" id="btn-profile-edit-cancel"><span data-i18n>Cancel</span></button>
         <button type="button" class="btn-pill-primary" id="btn-profile-edit-done"><span data-i18n>Done</span></button>
       </div>
     </div>
   </div>
 
-  <div class="modal-backdrop hidden" id="avatar-crop-modal" role="dialog" aria-modal="true">
+  <div class="modal-backdrop hidden" id="avatar-crop-modal" role="dialog" aria-modal="true" aria-labelledby="avatar-crop-title">
     <div class="dialog-card avatar-crop-card">
-      <h3 style="margin: 0 0 6px;" data-i18n>Choose visible area</h3>
-      <p class="avatar-crop-hint" data-i18n>Drag the photo and use the slider to zoom</p>
+      <h3 id="avatar-crop-title" style="margin: 0 0 6px;" data-i18n>Choose visible area</h3>
+      <p class="avatar-crop-hint" id="avatar-crop-hint" data-i18n>Drag the photo and use the slider to zoom</p>
       <canvas id="avatar-crop-canvas" width="320" height="320"></canvas>
-      <input type="range" class="pill-range" id="avatar-crop-zoom" min="1" max="4" step="0.01" value="1">
+      <input type="range" class="pill-range" id="avatar-crop-zoom" min="1" max="4" step="0.01" value="1" aria-labelledby="avatar-crop-hint">
       <div class="dialog-actions" style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px;">
         <button type="button" class="btn-outline-pill" id="btn-avatar-crop-cancel"><span data-i18n>Cancel</span></button>
-        <button type="button" class="btn-pill-primary" id="btn-avatar-crop-save"><span data-i18n>Save</span></button>
+        <button type="button" class="btn-pill-primary" id="btn-avatar-crop-save" data-initial-focus><span data-i18n>Save</span></button>
       </div>
     </div>
   </div>
@@ -4441,7 +4398,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
 
   <div class="toast-container" id="toast-container"></div>
 
-  <div id="css-editor" class="css-editor hidden">
+  <div id="css-editor" class="css-editor hidden" role="dialog" aria-modal="true" aria-label="CSS editor">
     <div class="css-editor-bar">
       <span class="css-editor-title">CSS editor</span>
       <span class="css-editor-hint">Changes apply live. Ctrl+Shift+R resets all custom CSS.</span>

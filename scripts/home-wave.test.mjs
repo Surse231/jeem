@@ -277,7 +277,7 @@ test('Visualizer reacts across the intro with line attraction, no cursor glow, s
   };
   const document = {
     hidden: false,
-    getElementById: () => root,
+    getElementById: id => id === 'native-audio' || id === 'view-settings' ? null : root,
     documentElement: { classList: { contains: c => htmlClasses.has(c) } },
     body: { classList: { contains: c => bodyClasses.has(c) }, getAttribute: () => 'dark' },
     addEventListener() {},
@@ -307,8 +307,11 @@ test('Visualizer reacts across the intro with line attraction, no cursor glow, s
       isFavorite: () => false,
     },
   };
+  let clock = 0, timerId = 0;
+  const timers = new Map();
   const context = {
     window, document, AbortSignal,
+    performance: { now: () => clock },
     devicePixelRatio: 1,
     getComputedStyle: () => ({ color: '#b49cff', outlineColor: '#61e3ee' }),
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
@@ -318,14 +321,25 @@ test('Visualizer reacts across the intro with line attraction, no cursor glow, s
     MutationObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: fn => { rafQueue.push(fn); return rafQueue.length; },
     cancelAnimationFrame() {},
-    setTimeout() { return 1; },
-    clearTimeout() {},
+    setTimeout(fn, ms) {
+      if (fn.name === 'queueFrame') timers.set(++timerId, [clock + ms, fn]);
+      return timerId;
+    },
+    clearTimeout(id) { timers.delete(id); },
   };
   vm.runInNewContext(source, context);
   window.JeemHomeWave.refresh();
   intersectionCb([{ isIntersecting: true }]);
   resizeCb();
-  const step = ms => { const q = rafQueue; rafQueue = []; q.forEach(fn => fn(ms)); };
+  const step = ms => {
+    clock = ms;
+    for (const [id, [at, fn]] of timers) {
+      if (at > clock) continue;
+      timers.delete(id);
+      fn();
+    }
+    const q = rafQueue; rafQueue = []; q.forEach(fn => fn(ms));
+  };
 
   // Baseline frame (even with OS prefers-reduced-motion=true, Jeem setting is false -> animates)
   step(100);
@@ -361,6 +375,16 @@ test('Visualizer reacts across the intro with line attraction, no cursor glow, s
   introListeners.get('pointermove')({ pointerType: 'mouse', clientX: 680, clientY: 20 });
   step(2300);
   const unperturbedY = avgYAt(320);
+  assert.equal(rafQueue.length + timers.size, 0);
+  htmlClasses.clear();
+  introListeners.get('pointermove')({ pointerType: 'mouse', clientX: 680, clientY: 40 });
+  step(2400);
+  assert.equal(timers.size, 1);
+  step(4700);
+  assert.equal(rafQueue.length + timers.size, 0, 'A paused wave stops scheduling frames when idle');
+  bodyClasses.add('mini');
+  introListeners.get('pointermove')({ pointerType: 'mouse', clientX: 640, clientY: 35 });
+  assert.equal(rafQueue.length + timers.size, 0, 'Mini mode never wakes a hidden wave');
   assert.ok(Math.abs(settledY - unperturbedY) < 0.5, `Expected settled wave (${settledY}) to match unperturbed (${unperturbedY})`);
 });
 

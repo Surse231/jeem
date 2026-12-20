@@ -42,7 +42,7 @@ body .modal-backdrop .settings-card.audio-menu-card {
   border:1px solid var(--menu-line); background:var(--menu-card)!important; margin-top:auto!important;
   box-shadow:0 -6px 12px var(--menu-bg);
 }
-#view-settings .settings-layout .settings-pane { padding:22px clamp(20px,3vw,44px) 40px!important; min-width:0; scrollbar-width:thin }
+#view-settings .settings-layout .settings-pane { padding:22px clamp(20px,3vw,44px) 40px!important; min-width:0; scrollbar-width:thin; container:settings / inline-size }
 #view-settings .settings-sec-header { padding-right:48px; align-items:center; gap:12px; flex-wrap:wrap }
 #view-settings .settings-sec-heading { font-size:clamp(24px,2.4vw,34px); letter-spacing:-.035em; font-weight:750; line-height:1.12 }
 #view-settings .settings-sec-header button { font-size:12px; border:0!important; background:transparent!important; color:var(--ui-muted); gap:6px; padding:6px 9px!important }
@@ -62,6 +62,15 @@ body .modal-backdrop .settings-card.audio-menu-card {
 #view-settings .settings-pane .m3-group > .setting-item:last-child { border-end-start-radius:var(--menu-radius)!important; border-end-end-radius:var(--menu-radius)!important }
 #view-settings .settings-pane .setting-name { font-weight:600; line-height:1.35 }
 #view-settings .settings-pane .setting-hint { color:var(--ui-muted); line-height:1.43 }
+#view-settings .settings-empty { margin:24px 36px 0 0; color:var(--ui-muted); text-wrap:pretty }
+#view-settings .searching-settings :is(.settings-no-match,.settings-sec-header,.settings-subtabs,.settings-group-label,.settings-credits,.tg-account-hero,.jeem-hero-banner-wrap,.settings-section-title),
+#view-settings .searching-settings :is(.m3-group,details,.settings-subpane):not(:has(.setting-item:not(.settings-no-match),.ui-appearance:not(.settings-no-match))) {
+  display:none!important;
+}
+#view-settings .searching-settings .settings-subpane.subpane-hidden:has(:is(.setting-item,.ui-appearance):not(.settings-no-match)) { display:block!important }
+#view-settings :is(button,[role="button"],summary,input[type="range"]):focus-visible {
+  outline:2px solid var(--ui-accent); outline-offset:2px;
+}
 #view-settings .settings-pane :is(.m3-dropdown-trigger,.theme-mode-toggle,.ui-choice) { border-radius:10px!important }
 #view-settings .settings-pane .ui-choice[aria-pressed=true] { background:var(--menu-tint)!important; box-shadow:0 0 0 1px var(--ui-accent) inset }
 #view-settings .settings-pane .setting-value,body .audio-menu-card .setting-value {
@@ -135,6 +144,19 @@ body .audio-menu-card .setting-name { font-size:calc(14px * var(--font-scale,1))
 body .audio-menu-card .setting-value { font-size:12px }
 body .audio-menu-card .setting-item input[type=range] { max-width:100% }
 body .audio-menu-card .preset-chip { border-radius:9px!important }
+body .audio-menu-card .preset-name-label {
+  display:inline-block; background:none; border:0; padding:0; margin:0; color:inherit;
+  font-family:inherit; font-weight:inherit; text-align:left; cursor:inherit; min-width:0;
+}
+body .audio-menu-card .preset-chip:focus-within { outline:2px solid var(--ui-accent); outline-offset:2px }
+body .audio-menu-card #audio-crossfade-card,
+body .audio-menu-card .hq-enhancer-card {
+  display:flex!important; flex-flow:column nowrap!important; align-items:stretch!important;
+  gap:0!important; width:100%!important; box-sizing:border-box;
+}
+body .audio-menu-card #audio-crossfade-card > *,
+body .audio-menu-card .hq-enhancer-card > * { flex:none; width:100%; min-width:0; box-sizing:border-box }
+body .audio-menu-card .hq-panel-wrapper { grid-template-columns:minmax(0,1fr) }
 body .audio-menu-card .setting-item:focus-within { box-shadow:inset 0 0 0 1px var(--ui-accent) }
 @media(max-height:670px) {
   body .audio-menu-card #audio-tabs .audio-tab { padding:5px 8px!important; min-height:32px!important }
@@ -264,6 +286,44 @@ body.rtl-ui:is([data-theme=light],.theme-light,.light,.light-theme) #tvk-font-me
 body :is(.jeem-ctx-menu,.m3-dropdown-menu) .danger { color:var(--md-sys-color-error) }
 body :is(#view-settings,.audio-menu-card,.jeem-ctx-menu,.m3-dropdown-menu) button:focus-visible { outline:2px solid var(--ui-accent)!important; outline-offset:-2px!important }
 @media (max-width:960px),(max-height:620px) {
-  #view-settings .settings-layout #settings-nav { flex:0 0 clamp(176px,22vw,208px)!important; padding:12px 8px!important }
-  #view-settings .settings-layout .settings-pane { padding:18px 20px 32px!important }
+  #view-settings.active { padding:10px!important }
+  body:not(.hide-titlebar) #view-settings.active { padding-top:40px!important }
+  #view-settings .settings-view { width:100%; height:100%; max-width:100%; max-height:100% }
+  #view-settings .settings-layout #settings-nav { flex:0 0 clamp(174px,23vw,224px)!important; padding:10px 8px!important; gap:3px!important }
+  #view-settings .settings-layout #settings-nav .settings-nav-btn {
+    flex-shrink:0; min-height:39px!important; padding:8px!important; gap:7px!important;
+    font-size:clamp(14px,calc(14px * var(--font-scale,1)),16px)!important;
+  }
+  #view-settings .settings-layout #settings-nav .settings-nav-btn > span { white-space:normal; overflow-wrap:anywhere }
+  #view-settings #settings-nav .settings-search-box { margin-bottom:4px!important; min-height:36px }
+  #view-settings #settings-search-input { font-size:13px!important; min-width:0; width:100% }
+  #view-settings .settings-layout #settings-nav #settings-nav-account { position:static!important; box-shadow:none }
+  #view-settings #settings-nav-account :is(.settings-nav-account-name,.settings-nav-account-sub) { font-size:14px!important }
+  #view-settings .settings-layout .settings-pane { padding:18px 16px 32px!important }
+  #view-settings .settings-modal-close-btn { top:12px; right:12px }
+  #view-settings .settings-close-esc { display:none }
+}
+#view-settings .settings-pane .setting-item-top:has(:is(.btn-outline-pill,.btn-pill-primary)) {
+  flex-wrap:wrap; gap:10px;
+}
+#view-settings .setting-item-top > div:has(> :is(.btn-outline-pill,.btn-pill-primary)) {
+  min-width:0; max-width:100%; flex-wrap:wrap;
+}
+#view-settings .settings-pane .setting-item-top :is(.btn-outline-pill,.btn-pill-primary) {
+  white-space:normal; max-width:100%; height:auto; min-height:34px; overflow-wrap:anywhere;
+}
+#view-settings .settings-pane :is(.m3-dropdown,.m3-dropdown-trigger,.setting-item-top > div:first-child) { min-width:0; max-width:100% }
+#view-settings .settings-pane .m3-dropdown-trigger > span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+#view-settings .settings-pane :is(.setting-name,.setting-hint) { overflow-wrap:anywhere }
+#setting-icon-figma-controls > div:last-child > div > div { flex-wrap:wrap; gap:4px }
+#btn-lastfm-toggle.hidden { display:none!important }
+#mesh-customizer-modal.hidden .mesh-preview-bg,
+#view-settings:not(.modal-open) #overlay-preview-disc { animation-play-state:paused!important }
+@container settings (max-width:560px) {
+  #view-settings .settings-pane .m3-group > .setting-item { padding:12px!important }
+  #view-settings .settings-pane :is(.setting-item-top,.setting-item) > .m3-dropdown { width:100%!important }
+  #view-settings .settings-pane .setting-item-top:has(.m3-dropdown) { flex-wrap:wrap; gap:8px }
+  #view-settings :is(#tools-row,#offline-storage-item) .setting-item-top > div:first-child { flex-basis:100% }
+  #view-settings .settings-subtabs { column-gap:10px; margin-bottom:12px }
+  #view-settings .settings-subtabs .settings-subtab-btn { padding:6px 3px; height:auto; min-height:36px }
 }

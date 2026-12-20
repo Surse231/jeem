@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{Sender, channel};
+use tokio::sync::oneshot;
 
 use crate::{Ctx, shell};
 
@@ -16,7 +17,7 @@ enum Msg {
     Update(Value),
     Clear,
     SyncEnabled,
-    Reconnect,
+    Reconnect(oneshot::Sender<bool>),
 }
 
 struct Handle {
@@ -256,6 +257,7 @@ fn apply_msg(
     dirty: &mut bool,
     pipe: &mut Option<imp::Pipe>,
     connected: &AtomicBool,
+    replies: &mut Vec<oneshot::Sender<bool>>,
 ) {
     match msg {
         Msg::Update(info) => {
@@ -270,7 +272,8 @@ fn apply_msg(
         Msg::SyncEnabled => {
             *dirty = true;
         }
-        Msg::Reconnect => {
+        Msg::Reconnect(reply) => {
+            replies.push(reply);
             *pipe = None;
             connected.store(false, Ordering::Relaxed);
             if last.is_some() {
@@ -295,11 +298,12 @@ fn ensure_task(ctx: &Arc<Ctx>) -> Sender<Msg> {
         let mut last: Option<Value> = None;
         let mut dirty = false;
         loop {
+            let mut replies = Vec::new();
             match tokio::time::timeout(Duration::from_secs(15), rx.recv()).await {
                 Ok(Some(first)) => {
-                    apply_msg(first, &mut last, &mut dirty, &mut pipe, &connected);
+                    apply_msg(first, &mut last, &mut dirty, &mut pipe, &connected, &mut replies);
                     while let Ok(next) = rx.try_recv() {
-                        apply_msg(next, &mut last, &mut dirty, &mut pipe, &connected);
+                        apply_msg(next, &mut last, &mut dirty, &mut pipe, &connected, &mut replies);
                     }
                 }
                 Ok(None) => break,
@@ -359,6 +363,9 @@ fn ensure_task(ctx: &Arc<Ctx>) -> Sender<Msg> {
                     }
                 }
             }
+            for reply in replies {
+                let _ = reply.send(last.is_some() && !dirty && connected.load(Ordering::Relaxed));
+            }
         }
     });
     tx
@@ -379,8 +386,12 @@ pub fn set_enabled(ctx: &Arc<Ctx>, on: bool) {
     let _ = ensure_task(ctx).try_send(Msg::SyncEnabled);
 }
 
-pub fn reconnect(ctx: &Arc<Ctx>) {
-    let _ = ensure_task(ctx).try_send(Msg::Reconnect);
+pub async fn reconnect(ctx: &Arc<Ctx>) -> bool {
+    let (reply, result) = oneshot::channel();
+    if !enabled() || ensure_task(ctx).try_send(Msg::Reconnect(reply)).is_err() {
+        return false;
+    }
+    matches!(tokio::time::timeout(IPC_IO_TIMEOUT * 2, result).await, Ok(Ok(true)))
 }
 
 pub fn enabled() -> bool {

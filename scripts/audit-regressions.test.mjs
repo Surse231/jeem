@@ -321,6 +321,7 @@ test('DATA-01 & REC-02: gsyncPush blocks accidental empty wipe and renderTrendin
       }
     }
   };
+  vm.runInNewContext(readRepoFile('web/src/renderer/profile-store.js'), gsyncEnv);
   vm.runInNewContext(`${gsyncBlock}\ngsyncState.loggedIn = true;\nthis.gsyncPush = gsyncPush;`, gsyncEnv);
 
   const autoRes = await gsyncEnv.gsyncPush(false);
@@ -505,6 +506,10 @@ test('Avatar crop modal stacks above profile-edit-modal and takes top-modal Esca
       id,
       _baseZ: baseZ,
       _closeTimer: null,
+      contains(node) { return node === this; },
+      getAttribute(name) { return name === 'role' ? 'dialog' : null; },
+      querySelector() { return null; },
+      focus() { env.document.activeElement = this; },
       style: { zIndex: '' },
       dataset: {},
       classList: {
@@ -545,10 +550,12 @@ test('Avatar crop modal stacks above profile-edit-modal and takes top-modal Esca
   assert.equal(getTopOpenModal().id, 'profile-edit-modal');
 
   openModal(cropModal);
+  assert.equal(env.document.activeElement, cropModal);
   assert.equal(Number(cropModal.style.zIndex), 100000, 'Nested modal must automatically elevate z-index above open parent modal');
   assert.equal(getTopOpenModal().id, 'avatar-crop-modal', 'Top modal must be avatar-crop-modal while stacked over profile-edit-modal');
 
   closeModal(cropModal);
+  assert.equal(env.document.activeElement, editModal);
   assert.equal(getTopOpenModal().id, 'profile-edit-modal', 'Closing avatar-crop-modal must immediately return top-modal priority to profile-edit-modal');
   while (timers.length) timers.shift()();
   assert.equal(cropModal.classList.contains('hidden'), true);
@@ -860,7 +867,7 @@ test('Top-right close button closes app by default for new/existing users, deleg
   const trayFn = extractBlock(shellRs, 'pub fn tray_on_close(ctx: &Ctx) -> bool {', '\n#[derive');
   assert.match(trayFn, /first-run-done/, 'tray_on_close must not intercept close on welcome screen before first-run-done');
   assert.match(trayFn, /unwrap_or\(false\)/, 'tray_on_close must default to false when trayOnClose is unset');
-  assert.match(serverRs, /"setTrayOnClose"\s*=>\s*\{\s*shell::set\(ctx,\s*"trayOnClose",\s*json!\(arg\(0\)\.as_bool\(\)\.unwrap_or\(false\)\)\)/);
+  assert.match(serverRs, /"setTrayOnClose"\s*=>\s*\{\s*let saved = shell::set\(ctx,\s*"trayOnClose",\s*json!\(arg\(0\)\.as_bool\(\)\.unwrap_or\(false\)\)\);\s*json!\(\{ "ok": saved, "saved": saved \}\)/);
 
   // 2. Renderer tray-on-close default and Welcome screen non-blocking fonts + Skip persistence
   assert.doesNotMatch(
@@ -1053,6 +1060,29 @@ test('Catalog and DRM URLs (Deezer, Spotify, Apple, Yandex) never leak to yt-dlp
 
   const { isRealYoutubeVideoId, isDirectStreamTrackUrl, repairCatalogTrack, humanizeStreamError } = env.window;
   assert.equal(isRealYoutubeVideoId('dQw4w9WgXcQ'), true);
+  assert.equal(env.recordingUrl({ platform:'ytmusic', id:'dz-31355560' }), '');
+  assert.equal(env.recordingUrl({ platform:'ytmusic', id:'dz-31355560', resolvedYtId:'dQw4w9WgXcQ' }), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  assert.equal(env.recordingUrl({ platform:'soundcloud', id:'12345678901' }), '');
+  const song = { id: 'dz-31355560', platform: 'ytmusic', artist: 'Artist', title: 'Song' };
+  const saved = { ...song, _preloadedStreamUrl: 'temporary' };
+  const explicit = { ...song, url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa' };
+  const other = { ...song, title: 'Song (Slowed)' };
+  const writes = new Map();
+  env.state = { playlists: [{ tracks: [saved, explicit, other] }], favorites: [{ ...song }], history: [] };
+  env.localStorage = { setItem: (key, value) => writes.set(key, value) };
+  env.safeJson = () => [];
+  vm.runInNewContext(extractBlock(appJs, '  function rememberRecording(', '  async function playTrack('), env);
+  env.rememberRecording(song, 'dz-31355560');
+  assert.equal(writes.size, 0);
+  env.rememberRecording(song, 'bbbbbbbbbbb');
+  assert.equal(saved.id, 'dz-31355560');
+  assert.equal(saved.url, 'https://www.youtube.com/watch?v=bbbbbbbbbbb');
+  assert.doesNotMatch(writes.get('devsize_playlists'), /temporary/);
+  env.rememberRecording(song, 'ccccccccccc');
+  assert.equal(JSON.parse(writes.get('devsize_favorites'))[0].resolvedYtId, 'ccccccccccc');
+  assert.equal(saved.url, 'https://www.youtube.com/watch?v=ccccccccccc');
+  assert.equal(explicit.url, 'https://www.youtube.com/watch?v=aaaaaaaaaaa');
+  assert.equal(other.url, undefined);
   assert.equal(isRealYoutubeVideoId('dz-31355560'), false, '11-char dz-XXXXXXXX ID must not be treated as YouTube ID');
   assert.equal(isRealYoutubeVideoId('ym-12345678'), false, '11-char ym-XXXXXXXX ID must not be treated as YouTube ID');
 

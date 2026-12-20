@@ -17,6 +17,7 @@ function fixture(initial = {}) {
   const storage = new Map(Object.entries(initial));
   const fetches = [];
   const ipcCalls = [];
+  const errors = [];
   const classes = new Set(['active']);
   const attrs = new Map([['aria-checked', 'true']]);
   const btn = {
@@ -41,17 +42,20 @@ function fixture(initial = {}) {
     localStorage: {
       getItem: k => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: k => storage.delete(k),
     },
+    showToast: (text, level) => errors.push({ text, level }),
     document: {
       getElementById: id => (id === 'btn-offline-save-toggle' ? btn : null),
     },
     window: {
       electronAPI: {
-        setOfflineSave: v => ipcCalls.push(v),
+        setOfflineSave: v => { ipcCalls.push(v); return { saved: true }; },
       },
     },
     state: { serverPort: 38472 },
     isStaticTikTokTrack: () => false,
+    recordingUrl: track => track.url || '',
     fetch: url => {
       fetches.push(url);
       if (pendingResolve) {
@@ -75,6 +79,8 @@ function fixture(initial = {}) {
     fetches,
     ipcCalls,
     btn,
+    errors,
+    desktop: ctx.window.electronAPI,
     pauseFetches() { pendingResolve = []; },
     flushFetches() {
       const list = pendingResolve || [];
@@ -85,6 +91,20 @@ function fixture(initial = {}) {
 }
 
 const sampleTrack = { id: 'abc12345678', title: 'Test Song', artist: 'Test Artist', duration: 180, platform: 'youtube' };
+
+test('Offline saving returns to the previous setting if the desktop write fails', async () => {
+  for (const fail of [() => ({ saved: false }), () => null, () => Promise.reject(Error('offline'))]) {
+    const { api, storage, btn, desktop, errors } = fixture();
+    desktop.setOfflineSave = fail;
+    await api.setOfflineSaveEnabled(false);
+    assert.equal(api.isOfflineSaveEnabled(), true);
+    assert.equal(storage.has('jeem_offline_save'), false);
+    assert.equal(btn.disabled, false);
+    assert.equal(btn.getAttribute('aria-checked'), 'true');
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].level, 'error');
+  }
+});
 
 test('Offline saving is enabled by default and calls /api/offline-save', async () => {
   const { api, fetches } = fixture();

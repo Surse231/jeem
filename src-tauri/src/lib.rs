@@ -46,6 +46,7 @@ pub struct Ctx {
     pub media_token: String,
     pub boot_nonce: String,
     pub boot_claimed: AtomicBool,
+    pub close_hook_ready: AtomicBool,
     pub port: u16,
     pub data_dir: PathBuf,
     pub is_custom_data_dir: bool,
@@ -56,6 +57,7 @@ pub struct Ctx {
     pub tool_state: Mutex<tools::ToolState>,
     pub welcome_result: Mutex<Option<Value>>,
     pub cache_index: Mutex<HashMap<String, Value>>,
+    pub cache_index_read_only: bool,
     pub caching: Mutex<HashSet<String>>,
     pub settings: Mutex<Value>,
     pub last_normal: Mutex<Option<shell::NormalWindowSnap>>,
@@ -75,7 +77,7 @@ pub struct Ctx {
     pub webview_suspended: AtomicBool,
     pub playback_active: AtomicBool,
     pub suspend_gen: AtomicU64,
-    pub storage_lock: Mutex<()>,
+    pub storage_lock: Mutex<server::StorageState>,
     pub library_lock: Mutex<()>,
     pub analysis_lock: Mutex<()>,
     pub addons_lock: Mutex<()>,
@@ -126,44 +128,40 @@ pub fn sha256_hex16(s: &str) -> String {
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Atomically writes `data` to `path` via a sibling temporary file + flush + rename,
-/// with short retries and direct-write fallback if Windows refuses the swap.
+/// Never truncate the working file when staging or replacing it fails.
 pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
-    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = path.with_file_name(format!("{fname}.tmp-{}-{seq}", std::process::id()));
-    let write_tmp = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.flush()?;
-        Ok(())
-    })();
-    if let Err(e) = write_tmp {
+    let (tmp, mut f) = loop {
+        let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!("{fname}.tmp-{}-{seq}", std::process::id()));
+        match std::fs::File::create_new(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let staged = f.write_all(data).and_then(|_| f.flush());
+    drop(f);
+    if let Err(e) = staged {
         let _ = std::fs::remove_file(&tmp);
-        return std::fs::write(path, data).or(Err(e));
+        return Err(e);
     }
-    let mut last_err = None;
     for attempt in 0..3 {
         match std::fs::rename(&tmp, path) {
             Ok(()) => return Ok(()),
-            Err(e) => {
-                last_err = Some(e);
-                if attempt < 2 {
-                    std::thread::sleep(Duration::from_millis(25));
-                }
+            Err(e) if attempt == 2 => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
             }
+            Err(_) => std::thread::sleep(Duration::from_millis(25)),
         }
     }
-    let _ = std::fs::remove_file(&tmp);
-    match std::fs::write(path, data) {
-        Ok(()) => Ok(()),
-        Err(e) => Err(last_err.unwrap_or(e)),
-    }
+    unreachable!()
 }
 
 fn try_focus_running_instance(port: u16) -> bool {
@@ -210,6 +208,9 @@ pub fn run() {
                         api.prevent_close();
                         let _ = window.hide();
                         shell::on_window_visibility_changed(&ctx, false);
+                    } else if ctx.close_hook_ready.load(Ordering::Acquire) {
+                        api.prevent_close();
+                        shell::emit(window.app_handle(), "onBeforeClose", "close");
                     }
                 }
             }
@@ -267,6 +268,7 @@ pub fn run() {
                 }
             };
             let port = listener.local_addr()?.port();
+            let cache_index = cache::load_index(&data_dir.join("cache"));
             let ctx = Arc::new(Ctx {
                 app: app.handle().clone(),
                 client: net::HttpClient::new()?,
@@ -274,6 +276,7 @@ pub fn run() {
                 media_token: random_token(),
                 boot_nonce: random_token(),
                 boot_claimed: AtomicBool::new(false),
+                close_hook_ready: AtomicBool::new(false),
                 port,
                 tools_dir: data_dir.join("tools"),
                 data_dir: data_dir.clone(),
@@ -283,7 +286,8 @@ pub fn run() {
                 resolving: Mutex::new(HashSet::new()),
                 tool_state: Mutex::new(tools::ToolState::default()),
                 welcome_result: Mutex::new(None),
-                cache_index: Mutex::new(cache::load_index(&data_dir.join("cache"))),
+                cache_index_read_only: cache_index.is_err(),
+                cache_index: Mutex::new(cache_index.unwrap_or_default()),
                 caching: Mutex::new(HashSet::new()),
                 settings: Mutex::new(initial_settings),
                 last_normal: Mutex::new(None),
@@ -303,7 +307,7 @@ pub fn run() {
                 webview_suspended: AtomicBool::new(false),
                 playback_active: AtomicBool::new(false),
                 suspend_gen: AtomicU64::new(0),
-                storage_lock: Mutex::new(()),
+                storage_lock: Mutex::new(server::StorageState::default()),
                 library_lock: Mutex::new(()),
                 analysis_lock: Mutex::new(()),
                 addons_lock: Mutex::new(()),
@@ -316,6 +320,8 @@ pub fn run() {
                 gsync: Mutex::new(google::Pending::default()),
                 allowed_files: Mutex::new(local::load_allowed_files(&data_dir)),
             });
+            // Migrate legacy credentials once, after single-instance ownership is established.
+            shell::set_many(&ctx, []);
             net::restore_saved_proxy(&ctx);
             app.manage(ctx.clone());
             tauri::async_runtime::spawn(server::serve(ctx.clone(), listener));

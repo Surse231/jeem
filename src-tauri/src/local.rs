@@ -1,8 +1,8 @@
 // Local music: file pickers, tag/cover extraction through ffmpeg, and serving files to the page.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use axum::body::Bytes;
@@ -28,19 +28,34 @@ impl Stream for MpscBodyStream {
     }
 }
 
-pub fn load_allowed_files(data_dir: &Path) -> std::collections::HashMap<String, PathBuf> {
+pub fn load_allowed_files(data_dir: &Path) -> HashMap<String, PathBuf> {
     std::fs::read_to_string(data_dir.join("allowed-files.json"))
         .ok()
-        .and_then(|s| serde_json::from_str::<std::collections::HashMap<String, String>>(&s).ok())
-        .map(|m| m.into_iter().map(|(k, v)| (k, PathBuf::from(v))).filter(|(_, p)| p.is_file()).collect())
+        .and_then(|s| serde_json::from_str::<HashMap<String, PathBuf>>(&s).ok())
+        // A removable drive may be disconnected at startup. Check the file when serving it.
+        .map(|mut files| {
+            files.retain(|id, path| path.is_absolute() && *id == hash_hex(&strip_verbatim_prefix(path)));
+            files
+        })
         .unwrap_or_default()
 }
 
-fn save_allowed_files(ctx: &Ctx, map: &std::collections::HashMap<String, PathBuf>) {
-    let ser: std::collections::HashMap<&String, std::borrow::Cow<'_, str>> =
-        map.iter().map(|(k, v)| (k, v.to_string_lossy())).collect();
-    if let Ok(text) = serde_json::to_string(&ser) {
-        let _ = crate::atomic_write(&ctx.data_dir.join("allowed-files.json"), text.as_bytes());
+fn register_files(ctx: &Ctx, files: impl IntoIterator<Item = (String, PathBuf)>) {
+    let mut guard = ctx.allowed_files.lock().unwrap();
+    let mut changed = false;
+    for (id, path) in files {
+        if guard.get(&id) != Some(&path) {
+            guard.insert(id, path);
+            changed = true;
+        }
+    }
+    if changed {
+        let write = serde_json::to_vec(&*guard)
+            .map_err(std::io::Error::other)
+            .and_then(|data| crate::atomic_write(&ctx.data_dir.join("allowed-files.json"), &data));
+        if let Err(error) = write {
+            eprintln!("Could not save local file permissions: {error}");
+        }
     }
 }
 
@@ -57,8 +72,7 @@ fn strip_verbatim_prefix(path: &Path) -> String {
 /// Filters `paths` for `rescanLocalMetadata` so only user-authorized files in `ctx.allowed_files`
 /// or files inside `data_dir/library` or `download_dir` can be scanned (blocking arbitrary FS reads & SMB UNC coercion).
 pub fn filter_authorized_paths(ctx: &Ctx, paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    let allowed_raw: Vec<PathBuf> = ctx.allowed_files.lock().unwrap().values().cloned().collect();
-    let allowed_set: HashSet<PathBuf> = allowed_raw.iter().cloned().collect();
+    let allowed_set: HashSet<PathBuf> = ctx.allowed_files.lock().unwrap().values().cloned().collect();
     let lib_root = std::fs::canonicalize(ctx.data_dir.join("library")).ok();
     let dl_root = std::fs::canonicalize(crate::download_dir(ctx)).ok();
 
@@ -76,7 +90,7 @@ pub fn filter_authorized_paths(ctx: &Ctx, paths: Vec<PathBuf>) -> Vec<PathBuf> {
         if is_unc_path(&canon) && !allowed_set.contains(&canon) {
             continue;
         }
-        let in_allowed = allowed_set.contains(&canon) || allowed_set.contains(&p);
+        let in_allowed = allowed_set.contains(&canon);
         let in_lib = lib_root.as_ref().is_some_and(|root| canon.starts_with(root));
         let in_dl = dl_root.as_ref().is_some_and(|root| canon.starts_with(root));
         if in_allowed || in_lib || in_dl {
@@ -89,28 +103,23 @@ pub fn filter_authorized_paths(ctx: &Ctx, paths: Vec<PathBuf>) -> Vec<PathBuf> {
 pub fn register_file(ctx: &Ctx, path: &Path) -> String {
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let id = hash_hex(&strip_verbatim_prefix(&canon));
-    let mut guard = ctx.allowed_files.lock().unwrap();
-    let changed = guard.get(&id) != Some(&canon);
-    if changed {
-        if guard.len() >= 10_000 {
-            guard.retain(|_, p| p.is_file());
-        }
-        guard.insert(id.clone(), canon);
-        save_allowed_files(ctx, &guard);
-    }
+    register_files(ctx, [(id.clone(), canon)]);
     id
 }
 
 pub fn file_url(ctx: &Ctx, path: &Path) -> String {
-    let id = register_file(ctx, path);
+    registered_url(&register_file(ctx, path), path)
+}
+
+fn registered_url(id: &str, path: &Path) -> String {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()));
     match ext {
-        Some(e) => format!("/__file/{}.{e}", ytm::urlencode(&id)),
-        None => format!("/__file/{}", ytm::urlencode(&id)),
+        Some(e) => format!("/__file/{}.{e}", ytm::urlencode(id)),
+        None => format!("/__file/{}", ytm::urlencode(id)),
     }
 }
 
@@ -142,23 +151,35 @@ fn is_audio_file(path: &Path) -> bool {
         .is_some_and(|e| AUDIO_EXTS.contains(&e.to_lowercase().as_str()))
 }
 
-fn metadata(ctx: &Arc<Ctx>, path: &Path) -> Option<Value> {
+struct LocalScan {
+    ffmpeg: PathBuf,
+    covers: PathBuf,
+    files: Mutex<HashMap<String, PathBuf>>,
+}
+
+impl LocalScan {
+    fn add_file(&self, id: String, path: PathBuf) -> String {
+        let url = registered_url(&id, &path);
+        self.files.lock().unwrap().insert(id, path);
+        url
+    }
+}
+
+fn metadata(scan: &LocalScan, path: &Path) -> Option<Value> {
     if !path.is_file() || !is_audio_file(path) {
         return None;
     }
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let display_path = strip_verbatim_prefix(&canon);
-    let covers = ctx.data_dir.join("local-covers");
-    let _ = std::fs::create_dir_all(&covers);
     let hash = hash_hex(&display_path);
-    let cover = covers.join(format!("{hash}.jpg"));
+    let cover = scan.covers.join(format!("{hash}.jpg"));
 
-    let mut cmd = tools::command(tools::tool_path(ctx, "ffmpeg"));
+    let mut cmd = tools::command(&scan.ffmpeg);
     cmd.args(["-hide_banner", "-i"]).arg(&canon);
-    let info = tools::run_cmd_stderr_any(cmd, std::time::Duration::from_secs(12))?;
+    let info = tools::run_cmd_stderr_any(cmd, std::time::Duration::from_secs(12)).unwrap_or_default();
 
     if !cover.exists() && info.contains("Video:") {
-        let mut c = tools::command(tools::tool_path(ctx, "ffmpeg"));
+        let mut c = tools::command(&scan.ffmpeg);
         c.args(["-y", "-v", "error", "-i"]).arg(&canon).args(["-an", "-frames:v", "1", "-vcodec", "mjpeg"]).arg(&cover);
         let _ = tools::run_cmd_timeout(c, std::time::Duration::from_secs(12));
     }
@@ -167,7 +188,11 @@ fn metadata(ctx: &Arc<Ctx>, path: &Path) -> Option<Value> {
         title = canon.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     }
     let artist = tag(&info, "artist");
-    let cover_url = if cover.exists() { file_url(ctx, &cover) } else { String::new() };
+    let cover_url = if let Ok(cover) = cover.canonicalize() {
+        scan.add_file(hash_hex(&strip_verbatim_prefix(&cover)), cover)
+    } else {
+        String::new()
+    };
     Some(json!({
         "id": format!("local_{hash}"),
         "title": title,
@@ -176,7 +201,8 @@ fn metadata(ctx: &Arc<Ctx>, path: &Path) -> Option<Value> {
         "trackNumber": tag(&info, "track").split('/').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0),
         "duration": parse_duration(&info).round(),
         "path": display_path,
-        "url": file_url(ctx, &canon),
+        "url": scan.add_file(hash.clone(), canon),
+        "metadataScanned": info.contains("Audio:"),
         "thumbnail": cover_url, "cover": cover_url,
         "platform": "local"
     }))
@@ -185,16 +211,23 @@ fn metadata(ctx: &Arc<Ctx>, path: &Path) -> Option<Value> {
 pub async fn describe(ctx: &Arc<Ctx>, paths: Vec<PathBuf>) -> Value {
     let ctx = ctx.clone();
     let tracks = tauri::async_runtime::spawn_blocking(move || {
+        let scan = LocalScan {
+            ffmpeg: tools::tool_path(&ctx, "ffmpeg"),
+            covers: ctx.data_dir.join("local-covers"),
+            files: Mutex::new(HashMap::new()),
+        };
+        let _ = std::fs::create_dir_all(&scan.covers);
         if paths.len() <= 2 {
-            return paths.iter().filter_map(|p| metadata(&ctx, p)).collect::<Vec<Value>>();
+            let tracks = paths.iter().filter_map(|p| metadata(&scan, p)).collect::<Vec<Value>>();
+            register_files(&ctx, scan.files.into_inner().unwrap());
+            return tracks;
         }
         let workers = std::thread::available_parallelism().map(|n| n.get().clamp(2, 6)).unwrap_or(4).min(paths.len());
         let idx = std::sync::atomic::AtomicUsize::new(0);
         let results: Mutex<Vec<(usize, Value)>> = Mutex::new(Vec::with_capacity(paths.len()));
-        use std::sync::Mutex;
         std::thread::scope(|s| {
             for _ in 0..workers {
-                let ctx_ref = &ctx;
+                let scan = &scan;
                 let paths_ref = &paths;
                 let idx_ref = &idx;
                 let res_ref = &results;
@@ -204,13 +237,14 @@ pub async fn describe(ctx: &Arc<Ctx>, paths: Vec<PathBuf>) -> Value {
                         if i >= paths_ref.len() {
                             break;
                         }
-                        if let Some(v) = metadata(ctx_ref, &paths_ref[i]) {
+                        if let Some(v) = metadata(scan, &paths_ref[i]) {
                             res_ref.lock().unwrap().push((i, v));
                         }
                     }
                 });
             }
         });
+        register_files(&ctx, scan.files.into_inner().unwrap());
         let mut out = results.into_inner().unwrap();
         out.sort_by_key(|(i, _)| *i);
         out.into_iter().map(|(_, v)| v).collect::<Vec<Value>>()
@@ -327,6 +361,7 @@ pub async fn serve_file(
     serve_trusted_file(path, headers, is_head).await
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum RangeOutcome {
     Full(u64),
     Partial { start: u64, end: u64 },
@@ -359,8 +394,7 @@ fn parse_byte_range(raw: Option<&str>, total: u64) -> RangeOutcome {
             return RangeOutcome::Invalid(total);
         }
         let start = total.saturating_sub(suffix);
-        let end = (total - 1).min(start.saturating_add(MAX_RANGE_CHUNK - 1));
-        RangeOutcome::Partial { start, end }
+        RangeOutcome::Partial { start, end: total - 1 }
     } else {
         let Ok(start) = s_str.parse::<u64>() else {
             return RangeOutcome::Invalid(total);
@@ -368,7 +402,7 @@ fn parse_byte_range(raw: Option<&str>, total: u64) -> RangeOutcome {
         if start >= total {
             return RangeOutcome::Invalid(total);
         }
-        let max_end = start.saturating_add(MAX_RANGE_CHUNK - 1).min(total - 1);
+        let max_end = total - 1;
         let end = if e_str.is_empty() {
             max_end
         } else {
@@ -394,7 +428,7 @@ pub async fn serve_trusted_file(
     use axum::body::Body;
     use axum::http::header;
     let fail = |code: u16| axum::response::Response::builder().status(code).body(Body::empty()).unwrap();
-    let range = headers.get(header::RANGE).and_then(|h| h.to_str().ok()).map(String::from);
+    let range = if is_head { None } else { headers.get(header::RANGE).and_then(|h| h.to_str().ok()) };
     let path_meta = path.clone();
     let total_opt = tauri::async_runtime::spawn_blocking(move || std::fs::metadata(&path_meta).ok().map(|m| m.len()))
         .await
@@ -404,7 +438,7 @@ pub async fn serve_trusted_file(
         return fail(404);
     };
 
-    let (start, end, is_partial) = match parse_byte_range(range.as_deref(), total) {
+    let (start, end, is_partial) = match parse_byte_range(range, total) {
         RangeOutcome::Invalid(tot) => {
             return axum::response::Response::builder()
                 .status(416)
@@ -510,7 +544,7 @@ pub async fn save_text(ctx: &Arc<Ctx>, name: String, label: &'static str, ext: &
     .flatten()
     .and_then(|p| p.into_path().ok());
     let Some(path) = path else { return json!({ "canceled": true }) };
-    match std::fs::write(&path, content) {
+    match crate::atomic_write(&path, content.as_bytes()) {
         Ok(()) => json!({ "success": true, "filePath": path.to_string_lossy() }),
         Err(e) => json!({ "success": false, "error": e.to_string() }),
     }
@@ -537,4 +571,29 @@ pub async fn open_text(ctx: &Arc<Ctx>, label: &'static str, ext: &'static str) -
     .ok()
     .flatten()?;
     Some((path, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_RANGE_CHUNK, RangeOutcome::*, parse_byte_range};
+
+    #[test]
+    fn streams_complete_ranges_beyond_the_in_memory_limit() {
+        let size = 3 * MAX_RANGE_CHUNK;
+        assert_eq!(parse_byte_range(Some("bytes=-4194304"), size), Partial { start: MAX_RANGE_CHUNK, end: size - 1 });
+        assert_eq!(parse_byte_range(Some("bytes=6-4194304"), size), Partial { start: 6, end: 4_194_304 });
+        assert_eq!(parse_byte_range(Some("bytes=0-"), size), Partial { start: 0, end: size - 1 });
+        assert_eq!(parse_byte_range(Some("bytes=9-999999999999999999999999"), 10), Partial { start: 9, end: 9 });
+    }
+
+    #[test]
+    fn avoids_underflow_and_rejects_impossible_ranges() {
+        assert_eq!(parse_byte_range(None, 0), Full(0));
+        assert_eq!(parse_byte_range(Some("bytes=0-0"), 0), Invalid(0));
+        assert_eq!(parse_byte_range(Some("bytes=-0"), 8), Invalid(8));
+        assert_eq!(parse_byte_range(Some("bytes=2-1"), 8), Invalid(8));
+        assert_eq!(parse_byte_range(Some("bytes=8-"), 8), Invalid(8));
+        assert_eq!(parse_byte_range(Some("bytes=0-1,4-7"), 8), Full(8));
+        assert_eq!(parse_byte_range(Some("bytes=-20"), 8), Partial { start: 0, end: 7 });
+    }
 }
