@@ -4,9 +4,11 @@ A free music player for Windows. Search and play music from YouTube Music, YouTu
 
 Website: [surse231.github.io/jeem](https://surse231.github.io/jeem/)
 
-## Jeem 0.6.5 · The Community Update
+## Jeem 0.7.3
 
-Find friends by nickname or public code, message them privately and opt into monthly and all-time listening charts. The new home brings together an interactive Wave, continuous mixes and personal recommendations. [See what changed in 0.6.5](CHANGELOG.md).
+The current release adds a sleep timer with gradual fade-out and portable profile backups (`.rfacc`). It also improves playback controls and shortcuts, playlist editing and sorting, music source selection, and Google Drive profile sync.
+
+[Download Jeem 0.7.3](https://github.com/Surse231/jeem/releases/tag/v0.7.3) · [Full changelog](CHANGELOG.md)
 
 ## Features
 
@@ -18,8 +20,14 @@ Find friends by nickname or public code, message them privately and opt into mon
 - 10-band equalizer with presets
 - Themes, accent colours and custom CSS
 - Optional Google Drive sync and Last.fm scrobbling
-- Optional community profiles, friend requests and private chats
+- Optional Community profiles, friend requests, and opt-in listening charts and listening showcase
 - Automatic updates
+
+## Profiles, backups, and Community
+
+- **Profile backups:** A `.rfacc` file can move playlists, favourites, listening history, and settings between PCs. It does not include the audio files themselves or service sign-ins. Restoring a backup **replaces** the destination profile; export a separate copy of that profile first.
+- **Cloud features:** Google Drive profile sync is optional and separate from Community. If you create a Community profile, your Jeem avatar and banner sync to it automatically. Listening charts and the listening showcase are opt-in.
+- **Private chats are paused** in this release. Profiles, friend requests, and the listening chart remain available.
 
 ## Download
 
