@@ -518,12 +518,17 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
             let query = format!("{} {}", get("artist"), get("title"));
             ok(ytm::top_moment(ctx, &get("id"), &get("url"), &query).await)
         }
-        "/api/check-cache" => match crate::cache::find(ctx, &get("id")) {
-            Some((key, _)) => ok(json!({
-                "cached": true,
-                "streamUrl": format!("http://127.0.0.1:{}/api/local-track?id={}", ctx.port, ytm::urlencode(&key))
-            })),
-            None => ok(json!({ "cached": false, "streamUrl": null })),
+        "/api/check-cache" => {
+            let id = get("id");
+            let downloading = crate::cache::is_caching(ctx, &id);
+            match crate::cache::find(ctx, &id) {
+                Some((key, _)) => ok(json!({
+                    "cached": true,
+                    "cleanId": key,
+                    "streamUrl": format!("http://127.0.0.1:{}/api/local-track?id={}", ctx.port, ytm::urlencode(&key))
+                })),
+                None => ok(json!({ "cached": false, "streamUrl": null, "downloading": downloading })),
+            }
         },
         "/api/local-track" => match crate::cache::find(ctx, &get("id")) {
             Some((_, path)) => local::serve_trusted_file(path, &parts.headers, parts.method == Method::HEAD).await,
@@ -548,7 +553,7 @@ async fn api(ctx: &Arc<Ctx>, parts: &Parts, q: &HashMap<String, String>, body: B
             }))
         }
         "/api/offline-delete" => ok(json!({ "success": crate::cache::delete(ctx, &get("id")) })),
-        "/api/clear-offline-library" => ok(json!({ "success": crate::cache::clear(ctx) })),
+        "/api/clear-offline-library" => ok(json!({ "success": crate::cache::clear(ctx, get("includeTikTok") == "1") })),
         "/api/state" => ok(json!({ "success": true })),
         "/api/default-settings" => {
             let defaults = std::fs::read_to_string(ctx.data_dir.join("default-settings.json"))
@@ -621,7 +626,7 @@ async fn offline_save(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value {
     let get = |k: &str| q.get(k).cloned().unwrap_or_default();
     let id = get("id");
     if (!id.is_empty() && crate::cache::find(ctx, &id).is_some())
-        || crate::cache::find_by_meta(ctx, &get("artist"), &get("title")).is_some()
+        || crate::cache::find_by_meta(ctx, &get("artist"), &get("title"), get("duration").parse().unwrap_or(0.0)).is_some()
     {
         return json!({ "success": true, "downloaded": true });
     }
@@ -637,24 +642,27 @@ async fn offline_save(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value {
         return json!({ "success": true, "downloaded": true });
     }
     if crate::cache::is_caching(ctx, &key) {
-        return json!({ "success": true, "downloading": true });
+        return json!({ "success": true, "downloading": true, "cleanId": key });
     }
     let raw = match ytm::resolve_direct(ctx, &url).await {
         Ok(r) if !r.contains(".m3u8") => r,
         Ok(_) => return json!({ "success": false, "error": "this track cannot be saved" }),
         Err(e) => return json!({ "success": false, "error": e }),
     };
-    crate::cache::remember(
-        ctx,
-        &key,
+    let scheduled = crate::cache::store(
+        ctx.clone(),
+        key.clone(),
+        raw,
         json!({
             "id": id, "title": get("title"), "artist": get("artist"),
             "duration": get("duration").parse::<f64>().unwrap_or(0.0), "thumbnail": get("thumbnail"),
             "platform": if get("platform").is_empty() { "youtube".to_string() } else { get("platform") }, "url": url
         }),
     );
-    tauri::async_runtime::spawn(crate::cache::store(ctx.clone(), key, raw));
-    json!({ "success": true, "downloading": true })
+    if !scheduled {
+        return json!({ "success": false, "error": "Could not save the offline library index" });
+    }
+    json!({ "success": true, "downloading": true, "cleanId": key })
 }
 
 // Starts saving a podcast episode for offline listening; the file is written in the background.
@@ -669,24 +677,28 @@ async fn podcast_download(ctx: &Arc<Ctx>, q: &HashMap<String, String>) -> Value 
         return json!({ "success": true, "downloaded": true });
     }
     if crate::cache::is_caching(ctx, &key) {
-        return json!({ "success": true, "downloading": true });
+        return json!({ "success": true, "downloading": true, "cleanId": key });
     }
     let raw = match ytm::resolve_direct(ctx, &url).await {
         Ok(r) if !r.contains(".m3u8") => r,
         Ok(_) => return json!({ "success": false, "error": "this episode cannot be downloaded" }),
         Err(e) => return json!({ "success": false, "error": e }),
     };
-    crate::cache::remember(
-        ctx,
-        &key,
+    let scheduled = crate::cache::store_limited(
+        ctx.clone(),
+        key.clone(),
+        raw,
         json!({
             "id": get("id"), "title": get("title"), "artist": get("artist"), "album": get("album"),
             "duration": get("duration").parse::<f64>().unwrap_or(0.0), "thumbnail": get("thumbnail"),
             "platform": "youtube", "url": url, "podcast": true
         }),
+        3 * 1024 * 1024 * 1024,
     );
-    tauri::async_runtime::spawn(crate::cache::store_limited(ctx.clone(), key, raw, 3 * 1024 * 1024 * 1024));
-    json!({ "success": true, "downloading": true })
+    if !scheduled {
+        return json!({ "success": false, "error": "Could not save the offline library index" });
+    }
+    json!({ "success": true, "downloading": true, "cleanId": key })
 }
 
 fn sanitize_audio_content_type(raw: Option<&str>) -> Result<&'static str, ()> {

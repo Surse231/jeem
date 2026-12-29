@@ -30,6 +30,9 @@ test('A second queued song has a reusable stream and refreshes before expiry', a
   assert.equal(jobs.length, 1);
   await jobs.shift().run();
   assert.equal(env.streamIsFresh(song, 'medium'), true);
+  assert.equal(song._preloadedStreamUrl, 'http://localhost/audio');
+  assert.doesNotMatch(JSON.stringify(song), /localhost|_preloaded/);
+  assert.equal({ ...song }._preloadedStreamUrl, undefined);
   assert.equal(env.streamIsFresh(song, 'high'), false);
   now += 20000;
   assert.equal(env.streamIsFresh(song, 'medium', 32000), false);

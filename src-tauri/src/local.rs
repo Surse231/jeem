@@ -12,7 +12,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::{Ctx, tools, ytm};
 
-const AUDIO_EXTS: [&str; 8] = ["mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma"];
+const AUDIO_EXTS: [&str; 11] = ["mp3", "flac", "wav", "ogg", "oga", "m4a", "aac", "opus", "wma", "webm", "weba"];
 const MAX_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
 const STREAM_CHUNK: usize = 64 * 1024;
 const MAX_FOLDER_SCAN_FILES: usize = 5_000;
@@ -28,35 +28,47 @@ impl Stream for MpscBodyStream {
     }
 }
 
-pub fn load_allowed_files(data_dir: &Path) -> HashMap<String, PathBuf> {
-    std::fs::read_to_string(data_dir.join("allowed-files.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<HashMap<String, PathBuf>>(&s).ok())
-        // A removable drive may be disconnected at startup. Check the file when serving it.
-        .map(|mut files| {
-            files.retain(|id, path| path.is_absolute() && *id == hash_hex(&strip_verbatim_prefix(path)));
-            files
-        })
-        .unwrap_or_default()
+pub fn load_allowed_files(data_dir: &Path) -> std::io::Result<HashMap<String, PathBuf>> {
+    let bytes = match std::fs::read(data_dir.join("allowed-files.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(e) => return Err(e),
+    };
+    let mut files: HashMap<String, PathBuf> = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+    // A removable drive may be disconnected at startup. Check the file when serving it.
+    files.retain(|id, path| path.is_absolute() && *id == hash_hex(&strip_verbatim_prefix(path)));
+    Ok(files)
 }
 
-fn register_files(ctx: &Ctx, files: impl IntoIterator<Item = (String, PathBuf)>) {
-    let mut guard = ctx.allowed_files.lock().unwrap();
-    let mut changed = false;
+fn save_grants(
+    current: &mut HashMap<String, PathBuf>,
+    files: impl IntoIterator<Item = (String, PathBuf)>,
+    write: impl FnOnce(&[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut pending = None;
     for (id, path) in files {
-        if guard.get(&id) != Some(&path) {
-            guard.insert(id, path);
-            changed = true;
+        if current.get(&id) != Some(&path) {
+            pending.get_or_insert_with(|| current.clone()).insert(id, path);
         }
     }
-    if changed {
-        let write = serde_json::to_vec(&*guard)
-            .map_err(std::io::Error::other)
-            .and_then(|data| crate::atomic_write(&ctx.data_dir.join("allowed-files.json"), &data));
-        if let Err(error) = write {
-            eprintln!("Could not save local file permissions: {error}");
-        }
+    if let Some(pending) = pending {
+        write(&serde_json::to_vec(&pending).map_err(std::io::Error::other)?)?;
+        *current = pending;
     }
+    Ok(())
+}
+
+fn register_files(ctx: &Ctx, files: impl IntoIterator<Item = (String, PathBuf)>) -> std::io::Result<()> {
+    if ctx.allowed_files_read_only {
+        return Err(std::io::Error::other("Local file permissions are unavailable"));
+    }
+    save_grants(&mut ctx.allowed_files.lock().unwrap(), files, |data| {
+        crate::atomic_write(&ctx.data_dir.join("allowed-files.json"), data)
+    })
+}
+
+fn grant_error() -> Value {
+    json!({ "success": false, "error": "Could not save access to local files. Check the data folder and restart Jeem." })
 }
 
 fn is_unc_path(path: &Path) -> bool {
@@ -100,15 +112,15 @@ pub fn filter_authorized_paths(ctx: &Ctx, paths: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
-pub fn register_file(ctx: &Ctx, path: &Path) -> String {
+pub fn register_file(ctx: &Ctx, path: &Path) -> std::io::Result<String> {
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let id = hash_hex(&strip_verbatim_prefix(&canon));
-    register_files(ctx, [(id.clone(), canon)]);
-    id
+    register_files(ctx, [(id.clone(), canon)])?;
+    Ok(id)
 }
 
-pub fn file_url(ctx: &Ctx, path: &Path) -> String {
-    registered_url(&register_file(ctx, path), path)
+pub fn file_url(ctx: &Ctx, path: &Path) -> std::io::Result<String> {
+    Ok(registered_url(&register_file(ctx, path)?, path))
 }
 
 fn registered_url(id: &str, path: &Path) -> String {
@@ -129,9 +141,9 @@ fn hash_hex(s: &str) -> String {
 
 fn tag(stderr: &str, key: &str) -> String {
     for line in stderr.lines() {
-        let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix(key)
-            && let Some(v) = rest.trim_start().strip_prefix(':')
+        if let Some((name, v)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case(key)
+            && !v.trim().is_empty()
         {
             return v.trim().to_string();
         }
@@ -198,6 +210,8 @@ fn metadata(scan: &LocalScan, path: &Path) -> Option<Value> {
         "title": title,
         "artist": if artist.is_empty() { "Unknown Artist".to_string() } else { artist },
         "album": tag(&info, "album"),
+        "albumArtist": tag(&info, "album_artist"),
+        "disc": tag(&info, "disc").split('/').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(1),
         "trackNumber": tag(&info, "track").split('/').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0),
         "duration": parse_duration(&info).round(),
         "path": display_path,
@@ -209,6 +223,12 @@ fn metadata(scan: &LocalScan, path: &Path) -> Option<Value> {
 }
 
 pub async fn describe(ctx: &Arc<Ctx>, paths: Vec<PathBuf>) -> Value {
+    if paths.is_empty() {
+        return json!([]);
+    }
+    if ctx.allowed_files_read_only {
+        return grant_error();
+    }
     let ctx = ctx.clone();
     let tracks = tauri::async_runtime::spawn_blocking(move || {
         let scan = LocalScan {
@@ -219,8 +239,7 @@ pub async fn describe(ctx: &Arc<Ctx>, paths: Vec<PathBuf>) -> Value {
         let _ = std::fs::create_dir_all(&scan.covers);
         if paths.len() <= 2 {
             let tracks = paths.iter().filter_map(|p| metadata(&scan, p)).collect::<Vec<Value>>();
-            register_files(&ctx, scan.files.into_inner().unwrap());
-            return tracks;
+            return register_files(&ctx, scan.files.into_inner().unwrap()).map(|_| tracks);
         }
         let workers = std::thread::available_parallelism().map(|n| n.get().clamp(2, 6)).unwrap_or(4).min(paths.len());
         let idx = std::sync::atomic::AtomicUsize::new(0);
@@ -244,14 +263,17 @@ pub async fn describe(ctx: &Arc<Ctx>, paths: Vec<PathBuf>) -> Value {
                 });
             }
         });
-        register_files(&ctx, scan.files.into_inner().unwrap());
+        register_files(&ctx, scan.files.into_inner().unwrap())?;
         let mut out = results.into_inner().unwrap();
         out.sort_by_key(|(i, _)| *i);
-        out.into_iter().map(|(_, v)| v).collect::<Vec<Value>>()
+        Ok(out.into_iter().map(|(_, v)| v).collect::<Vec<Value>>())
     })
-    .await
-    .unwrap_or_default();
-    Value::Array(tracks)
+    .await;
+    match tracks {
+        Ok(Ok(tracks)) => Value::Array(tracks),
+        Ok(Err(_)) => grant_error(),
+        Err(_) => json!({ "success": false, "error": "Could not read local files" }),
+    }
 }
 
 pub async fn pick_files(ctx: &Arc<Ctx>) -> Value {
@@ -262,32 +284,50 @@ pub async fn pick_files(ctx: &Arc<Ctx>) -> Value {
     .await
     .ok()
     .flatten();
-    let paths: Vec<PathBuf> = picked.unwrap_or_default().into_iter().filter_map(|p| p.into_path().ok()).collect();
-    describe(ctx, paths).await
+    let Some(picked) = picked else { return json!([]) };
+    let paths = picked.into_iter().filter_map(|p| p.into_path().ok()).collect();
+    describe_picked(ctx, paths, false).await
 }
 
-fn walk(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
-    if out.len() >= MAX_FOLDER_SCAN_FILES {
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for entry in rd.flatten() {
-        if out.len() >= MAX_FOLDER_SCAN_FILES {
-            break;
+async fn describe_picked(ctx: &Arc<Ctx>, paths: Vec<PathBuf>, partial: bool) -> Value {
+    let expected = paths.len();
+    let result = describe(ctx, paths).await;
+    match result {
+        Value::Array(tracks) if tracks.is_empty() => {
+            json!({ "success": false, "error": "No readable audio files found" })
         }
-        let Ok(ft) = entry.file_type() else { continue };
+        Value::Array(tracks) if partial || tracks.len() < expected => {
+            json!({ "tracks": tracks, "warning": "Some files were skipped. Check folder access or select smaller folders." })
+        }
+        other => other,
+    }
+}
+
+fn walk(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) -> bool {
+    if out.len() >= MAX_FOLDER_SCAN_FILES {
+        return false;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    let mut complete = true;
+    for entry in rd {
+        if out.len() >= MAX_FOLDER_SCAN_FILES {
+            return false;
+        }
+        let Ok((entry, ft)) = entry.and_then(|e| e.file_type().map(|ft| (e, ft))) else {
+            complete = false;
+            continue;
+        };
         if ft.is_symlink() {
             continue;
         }
         let p = entry.path();
         if ft.is_dir() {
-            if depth < 8 {
-                walk(&p, depth + 1, out);
-            }
+            complete &= depth < 8 && walk(&p, depth + 1, out);
         } else if ft.is_file() && is_audio_file(&p) {
             out.push(p);
         }
     }
+    complete
 }
 
 pub async fn pick_dir(ctx: &Arc<Ctx>) -> Option<PathBuf> {
@@ -301,15 +341,17 @@ pub async fn pick_dir(ctx: &Arc<Ctx>) -> Option<PathBuf> {
 
 pub async fn pick_folder(ctx: &Arc<Ctx>) -> Value {
     let Some(dir) = pick_dir(ctx).await else { return json!([]) };
-    let files = tauri::async_runtime::spawn_blocking(move || {
+    let Ok((files, complete)) = tauri::async_runtime::spawn_blocking(move || {
         let mut files = Vec::new();
-        walk(&dir, 0, &mut files);
+        let complete = walk(&dir, 0, &mut files);
         files.sort();
-        files
+        (files, complete)
     })
     .await
-    .unwrap_or_default();
-    describe(ctx, files).await
+    else {
+        return json!({ "success": false, "error": "Could not read local files" });
+    };
+    describe_picked(ctx, files, !complete).await
 }
 
 fn mime_for(path: &Path) -> &'static str {
@@ -317,8 +359,10 @@ fn mime_for(path: &Path) -> &'static str {
         Some("mp3") => "audio/mpeg",
         Some("flac") => "audio/flac",
         Some("wav") => "audio/wav",
-        Some("ogg") | Some("opus") => "audio/ogg",
-        Some("m4a") | Some("aac") => "audio/mp4",
+        Some("ogg" | "oga" | "opus") => "audio/ogg",
+        Some("m4a") => "audio/mp4",
+        Some("aac") => "audio/aac",
+        Some("weba") => "audio/webm",
         Some("wma") => "audio/x-ms-wma",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("png") => "image/png",
@@ -530,7 +574,7 @@ pub async fn pick_media(ctx: &Arc<Ctx>) -> Value {
     .ok()
     .flatten()
     .and_then(|p| p.into_path().ok());
-    picked.map_or(Value::Null, |p| json!(file_url(ctx, &p)))
+    picked.map_or(Value::Null, |p| file_url(ctx, &p).map(Value::String).unwrap_or_else(|_| grant_error()))
 }
 
 // Saves text content through a "Save as" dialog.
@@ -575,7 +619,47 @@ pub async fn open_text(ctx: &Arc<Ctx>, label: &'static str, ext: &'static str) -
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_RANGE_CHUNK, RangeOutcome::*, parse_byte_range};
+    use super::{MAX_RANGE_CHUNK, RangeOutcome::*, is_audio_file, mime_for, parse_byte_range, save_grants, tag};
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn reads_mixed_case_audio_tags_without_matching_prefixes() {
+        let info = "  TITLES: extras\n   TITLE : Blue: Синий\n ARTIST_SORT: sort\n artist : \n Artist: A\n ALBUM_ARTIST : B";
+        assert_eq!(tag(info, "title"), "Blue: Синий");
+        assert_eq!(tag(info, "artist"), "A");
+        assert_eq!(tag(info, "album"), "");
+        assert_eq!(tag(info, "album_artist"), "B");
+    }
+
+    #[test]
+    fn failed_grants_can_be_retried_and_duplicates_need_no_write() {
+        let mut current = HashMap::from([("old".to_string(), PathBuf::from("old.wav"))]);
+        let grant = ("new".to_string(), PathBuf::from("new.wav"));
+        let denied = save_grants(&mut current, [grant.clone()], |_| Err(std::io::Error::other("full")));
+        assert!(denied.is_err());
+        assert_eq!(current.len(), 1);
+        assert!(!current.contains_key("new"));
+        save_grants(&mut current, [grant.clone()], |data| {
+            let saved: HashMap<String, PathBuf> = serde_json::from_slice(data).unwrap();
+            assert_eq!(saved["new"], Path::new("new.wav"));
+            assert_eq!(saved["old"], Path::new("old.wav"));
+            Ok(())
+        }).unwrap();
+        assert_eq!(current.len(), 2);
+        save_grants(&mut current, [grant], |_| panic!("unexpected write")).unwrap();
+    }
+
+    #[test]
+    fn recognizes_shared_library_audio_extensions() {
+        for file in ["song.OGA", "song.webm", "song.weba", "song.aac"] {
+            assert!(is_audio_file(Path::new(file)));
+        }
+        assert_eq!(mime_for(Path::new("song.OGA")), "audio/ogg");
+        assert_eq!(mime_for(Path::new("song.WEBA")), "audio/webm");
+        assert_eq!(mime_for(Path::new("song.aac")), "audio/aac");
+        assert!(!is_audio_file(Path::new("other.bin")));
+    }
 
     #[test]
     fn streams_complete_ranges_beyond_the_in_memory_limit() {

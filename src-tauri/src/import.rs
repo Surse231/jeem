@@ -851,7 +851,7 @@ async fn yandex_get(ctx: &Ctx, path: &str) -> Result<Value, u16> {
     yandex_decode_json(r).await
 }
 
-async fn yandex_tracks_by_ids(ctx: &Ctx, ids: &[String]) -> Vec<Value> {
+async fn yandex_tracks_by_ids(ctx: &Ctx, ids: &[String]) -> Result<Vec<Value>, u16> {
     let mut out = Vec::new();
     for chunk in ids.chunks(100) {
         let r = ctx
@@ -863,35 +863,53 @@ async fn yandex_tracks_by_ids(ctx: &Ctx, ids: &[String]) -> Vec<Value> {
             .form(&[("track-ids", chunk.join(","))])
             .timeout(Duration::from_secs(30))
             .send()
-            .await;
-        if let Ok(r) = r
-            && let Ok(v) = yandex_decode_json(r).await
-            && let Some(a) = v.get("result").and_then(Value::as_array)
-        {
-            out.extend(a.iter().cloned());
+            .await.map_err(|_| 504u16)?;
+        if !r.status().is_success() {
+            return Err(r.status().as_u16());
         }
+        let v = yandex_decode_json(r).await?;
+        let a = v.get("result").and_then(Value::as_array).ok_or(502u16)?;
+        out.extend(a.iter().cloned());
     }
-    out
+    Ok(out)
 }
 
-async fn yandex_resolve_items(ctx: &Ctx, items: &[Value]) -> Vec<Value> {
-    let mut resolved: Vec<Value> = Vec::new();
-    let mut missing: Vec<String> = Vec::new();
-    for it in items {
-        if let Some(t) = it.get("track").filter(|t| t.get("title").is_some()) {
-            resolved.push(t.clone());
-        } else if let Some(id) = it.get("id") {
-            let id = id.to_string().trim_matches('"').to_string();
-            missing.push(match it.get("albumId") {
-                Some(a) => format!("{id}:{}", a.to_string().trim_matches('"')),
-                None => id,
-            });
+fn yandex_id(value: &Value) -> Option<String> {
+    match value {
+        Value::String(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => Some(id.clone()),
+        Value::Number(n) => n.as_u64().map(|id| id.to_string()),
+        _ => None,
+    }
+}
+
+fn yandex_embedded(item: &Value) -> Option<&Value> {
+    let track = item.get("track").filter(|t| t.is_object()).unwrap_or(item);
+    (!s(track.get("title")).trim().is_empty()).then_some(track)
+}
+
+fn yandex_merge_items(items: &[Value], fetched: Vec<Value>) -> Vec<Value> {
+    // The batch endpoint may reorder or omit tracks. Keep each original playlist position.
+    let by_id: std::collections::HashMap<_, _> = fetched.into_iter()
+        .filter_map(|track| Some((yandex_id(track.get("id")?)?, track))).collect();
+    items.iter().filter_map(|item| {
+        let mut track = yandex_embedded(item).or_else(|| by_id.get(&yandex_id(item.get("id")?)?))?.clone();
+        if track.get("id").is_none() && let Some(id) = item.get("id") {
+            track["id"] = id.clone();
         }
-    }
-    if !missing.is_empty() {
-        resolved.extend(yandex_tracks_by_ids(ctx, &missing).await);
-    }
-    resolved
+        Some(track)
+    }).collect()
+}
+
+async fn yandex_resolve_items(ctx: &Ctx, items: &[Value]) -> Result<Vec<Value>, u16> {
+    let missing: Vec<_> = items.iter().filter(|item| yandex_embedded(item).is_none()).filter_map(|item| {
+        let id = yandex_id(item.get("id")?)?;
+        Some(match item.get("albumId").and_then(yandex_id) {
+            Some(album) => format!("{id}:{album}"),
+            None => id,
+        })
+    }).collect();
+    let fetched = yandex_tracks_by_ids(ctx, &missing).await?;
+    Ok(yandex_merge_items(items, fetched))
 }
 
 fn yandex_cover(uri: &str) -> String {
@@ -942,7 +960,10 @@ fn yandex_track(t: &Value, fallback_album: &str) -> Option<Value> {
         .map(|a| s(a.get("title")))
         .filter(|v| !v.is_empty())
         .unwrap_or(fallback_album);
+    let id = t.get("id").and_then(yandex_id).map(|id| format!("ym-{id}"));
     Some(json!({
+        "id": id,
+        "platform": "ytmusic",
         "title": title,
         "artist": artist,
         "album": album_title,
@@ -965,6 +986,16 @@ fn sanitize_yandex_segment(s: &str) -> Option<String> {
     }
 }
 
+fn yandex_playlist_path(url_path: &str) -> Option<String> {
+    let id = url_path.split_once("/playlists/").or_else(|| url_path.split_once("/playlist/"))?.1;
+    let id = id.split('/').next()?;
+    // The lk. prefix is part of the public identifier of a liked playlist.
+    if id.len() < 8 || sanitize_yandex_segment(id).as_deref() != Some(id) {
+        return None;
+    }
+    Some(format!("/playlist/{id}"))
+}
+
 pub async fn yandex_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     let fail = |status: u16| match status {
         401 | 403 => err(403, "private", "private"),
@@ -982,9 +1013,6 @@ pub async fn yandex_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
         return err(400, "unsupported link", "Invalid Yandex Music URL");
     };
     let url_path = parsed_url.path();
-    let seg = |after: &str| -> Option<String> {
-        url_path.split(after).nth(1).and_then(sanitize_yandex_segment)
-    };
     let digits = |after: &str| -> Option<String> {
         url_path
             .split(after)
@@ -996,6 +1024,7 @@ pub async fn yandex_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     let mut name = "Yandex Music Playlist".to_string();
     let mut cover = String::new();
     let raw: Vec<Value>;
+    let mut expected = 0usize;
 
     let user_kind = url_path.split("users/").nth(1).and_then(|r| {
         let user_raw = r.split('/').next().unwrap_or("").trim();
@@ -1009,52 +1038,45 @@ pub async fn yandex_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
         }
     });
 
-    if let Some((user, kind)) = user_kind {
-        let path = format!("/users/{user}/playlists/{kind}");
+    let playlist_path = user_kind.map(|(user, kind)| format!("/users/{user}/playlists/{kind}"))
+        .or_else(|| yandex_playlist_path(url_path));
+    if let Some(path) = playlist_path {
         let data = match yandex_get(ctx, &path).await {
             Ok(d) => d,
+            Err(404) if path.starts_with("/playlist/") => {
+                match yandex_get(ctx, &path.replacen("/playlist/", "/playlists/", 1)).await {
+                    Ok(d) => d,
+                    Err(c) => return fail(c),
+                }
+            }
             Err(c) => return fail(c),
         };
-        let r = data.get("result").cloned().unwrap_or(Value::Null);
+        let Some(r) = data.get("result") else { return fail(502) };
         name = if s(r.get("title")).is_empty() {
             name
         } else {
             s(r.get("title")).to_string()
         };
         cover = yandex_cover(s(r.get("ogImage")));
-        let items = r
-            .get("tracks")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        raw = yandex_resolve_items(ctx, &items).await;
-    } else if let Some(raw_id) = seg("playlists/").or_else(|| seg("playlist/")).filter(|p| p.len() >= 8)
-    {
-        let clean_id = raw_id.strip_prefix("lk.").unwrap_or(&raw_id);
-        let data = match yandex_get(ctx, &format!("/playlist/{clean_id}")).await {
-            Ok(d) => d,
-            Err(c) => match yandex_get(ctx, &format!("/playlists/{raw_id}")).await {
-                Ok(d2) => d2,
-                Err(_) => return fail(c),
-            },
+        let Some(items) = r.get("tracks").and_then(Value::as_array) else { return fail(502) };
+        expected = items.len().max(r.get("trackCount").and_then(Value::as_u64).unwrap_or_default() as usize);
+        if expected == 0 {
+            return err(422, "empty_playlist", "Playlist is empty");
+        }
+        raw = match yandex_resolve_items(ctx, items).await {
+            Ok(tracks) => tracks,
+            Err(c) => return fail(c),
         };
-        let r = data.get("result").cloned().unwrap_or(Value::Null);
-        name = if s(r.get("title")).is_empty() {
-            name
-        } else {
-            s(r.get("title")).to_string()
-        };
-        cover = yandex_cover(s(r.get("ogImage")));
-        let items = r
-            .get("tracks")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        raw = yandex_resolve_items(ctx, &items).await;
     } else if let (Some(album), Some(track)) = (digits("album/"), digits("/track/")) {
-        raw = yandex_tracks_by_ids(ctx, &[format!("{track}:{album}")]).await;
+        raw = match yandex_tracks_by_ids(ctx, &[format!("{track}:{album}")]).await {
+            Ok(tracks) => tracks,
+            Err(c) => return fail(c),
+        };
     } else if let Some(track) = digits("track/") {
-        raw = yandex_tracks_by_ids(ctx, &[track]).await;
+        raw = match yandex_tracks_by_ids(ctx, &[track]).await {
+            Ok(tracks) => tracks,
+            Err(c) => return fail(c),
+        };
     } else if let Some(album) = digits("album/") {
         let data = match yandex_get(ctx, &format!("/albums/{album}/with-tracks")).await {
             Ok(d) => d,
@@ -1083,6 +1105,7 @@ pub async fn yandex_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
     }
 
     let tracks: Vec<Value> = raw.iter().filter_map(|t| yandex_track(t, &name)).collect();
+    let total = expected.max(raw.len());
     if tracks.is_empty() {
         return fail(404);
     }
@@ -1095,8 +1118,9 @@ pub async fn yandex_import(ctx: &Arc<Ctx>, input: &str) -> Reply {
             "success": true,
             "name": name,
             "cover": cover,
-            "total": raw.len(),
-            "skipped": raw.len() - tracks.len(),
+            "total": total,
+            "skipped": total - tracks.len(),
+            "limited": tracks.len() < total,
             "tracks": tracks
         }),
     )
@@ -1122,6 +1146,32 @@ mod tests {
 
         let decoded_magic = decode_gzip_bytes(&gz, false).expect("gzip via magic bytes");
         assert_eq!(decoded_magic, payload);
+    }
+
+    #[test]
+    fn yandex_likes_keep_the_entire_public_identifier() {
+        let id = "lk.01234567-89ab-cdef-0123-456789abcdef";
+        for path in [format!("/playlists/{id}"), format!("/playlist/{id}/")] {
+            assert_eq!(yandex_playlist_path(&path), Some(format!("/playlist/{id}")));
+        }
+        assert_eq!(yandex_playlist_path("/playlists/01234567"), Some("/playlist/01234567".into()));
+        assert_eq!(yandex_playlist_path("/playlists/lk.12345%20bad"), None);
+    }
+
+    #[test]
+    fn yandex_import_keeps_mixed_track_order_duplicates_and_stable_ids() {
+        let rows = vec![
+            json!({"id":12}),
+            json!({"id":"42","track":{"title":"Two","version":"Live"}}),
+            json!({"id":"13"}),
+            json!({"id":"12"}),
+            json!({"id":17,"title":"Four"}),
+            json!({"id":99}),
+        ];
+        let fetched = vec![json!({"id":13,"title":"Three"}), json!({"id":"12","title":"One"})];
+        let tracks: Vec<_> = yandex_merge_items(&rows, fetched).iter().filter_map(|t| yandex_track(t, "Album")).collect();
+        assert_eq!(tracks.iter().map(|t| t["id"].as_str().unwrap()).collect::<Vec<_>>(), ["ym-12","ym-42","ym-13","ym-12","ym-17"]);
+        assert_eq!(tracks[1]["title"], "Two (Live)");
     }
 
     #[test]

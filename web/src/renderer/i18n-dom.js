@@ -72,6 +72,8 @@
     [/^Encoding (.+)\.\.\.$/, (x) => `Кодирование ${x}…`],
     [/^Download (MP3|FLAC|WAV|M4A|OPUS|OGG)$/i, (f) => `Скачать ${f.toUpperCase()}`],
     [/^Imported (\d+) tracks?$/, (n) => `Импортировано треков: ${n}`],
+    [/^Received (\d+) of (\d+) tracks$/, (n, total) => `Получено треков: ${n} из ${total}`],
+    [/^Merge into: (.+)$/, (name) => `Добавить в «${name}»`],
     [/^First (\d+) tracks imported(.*)$/, (n) => `Импортированы первые ${n} треков (лимит публичной ссылки)`],
     [/^Search results for "(.+)"$/, (q) => `Результаты поиска по запросу «${q}»`],
     [/^(\d+) tracks not found$/, (n) => `Не найдено треков: ${n}`],

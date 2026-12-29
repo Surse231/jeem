@@ -267,6 +267,11 @@
     platform: 'win32',
     serverToken: '',
     getServerPort: async () => Number(location.port),
+    pickMedia: async () => {
+      const result = await call('pickMedia');
+      if (result?.success === false) window.showToast?.(result.error, 'error');
+      return typeof result === 'string' ? result : null;
+    },
     storageInitSync,
     storageSaveSync: (data) => sync('storageSaveSync', storageArgs(data)),
     storageSaveBatch: (data) => call('storageSaveBatch', storageArgs(data)),

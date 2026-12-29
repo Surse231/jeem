@@ -465,7 +465,7 @@ pub async fn tiktok_import(ctx: &Arc<Ctx>, url: &str) -> Reply {
         Err(e) => return fail(500, &e.to_string()),
     };
     let tid = info["tid"].as_str().unwrap_or("").to_string();
-    cache::remember(
+    if !cache::remember(
         ctx,
         &tid,
         json!({
@@ -476,7 +476,9 @@ pub async fn tiktok_import(ctx: &Arc<Ctx>, url: &str) -> Reply {
             "thumbnail": info["cover"],
             "platform": "tiktok"
         }),
-    );
+    ) {
+        return fail(500, "Could not save the offline library index");
+    }
     let local = format!(
         "http://127.0.0.1:{}/api/local-track?id={}",
         ctx.port,

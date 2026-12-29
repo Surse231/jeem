@@ -147,6 +147,8 @@ window.JEEM_RU_DICT = Object.assign(window.JEEM_RU_DICT || {}, {
   "Download for offline": "Скачать для офлайна",
   "Remove this downloaded episode?": "Удалить этот скачанный выпуск?",
   "Episode downloaded": "Выпуск скачан",
+  "Download is taking longer than expected. Check your downloads later.": "Загрузка затянулась. Проверьте список загрузок позже.",
+  "Saved to Favorites. The offline copy could not be downloaded.": "Трек добавлен в избранное, но скачать его для прослушивания без сети не удалось.",
   "No subscriptions yet. Open a show and press Subscribe.": "Подписок пока нет. Откройте подкаст и нажмите «Подписаться».",
   "No downloaded episodes yet. Press the download button next to an episode.": "Скачанных выпусков пока нет. Нажмите кнопку скачивания рядом с выпуском.",
   "Podcasts played": "Прослушано подкастов",

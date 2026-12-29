@@ -1913,7 +1913,10 @@ pub async fn stream_info(ctx: &Arc<Ctx>, q: &std::collections::HashMap<String, S
         let id = get("id");
         let cached = if id.is_empty() { None } else { crate::cache::find(ctx, &id) }
             .or_else(|| if !has_direct_url { None } else { crate::cache::find(ctx, &crate::cache::key_for(&url)) })
-            .or_else(|| crate::cache::find_by_meta(ctx, &get("artist"), &get("title")));
+            .or_else(|| {
+                if get("podcast") == "1" { return None; }
+                crate::cache::find_by_meta(ctx, &get("artist"), &get("title"), get("duration").parse().unwrap_or(0.0))
+            });
         if let Some((key, _)) = cached {
             let local = format!("http://127.0.0.1:{}/api/local-track?id={}", ctx.port, urlencode(&key));
             return Ok(json!({ "success": true, "isLocal": true, "streamUrl": local, "rawStreamUrl": local, "proxyUrl": local, "isHls": false }));

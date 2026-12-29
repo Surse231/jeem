@@ -4,11 +4,11 @@ A free music player for Windows. Search and play music from YouTube Music, YouTu
 
 Website: [surse231.github.io/jeem](https://surse231.github.io/jeem/)
 
-## Jeem 0.7.3
+## Jeem 0.7.4
 
-The current release adds a sleep timer with gradual fade-out and portable profile backups (`.rfacc`). It also improves playback controls and shortcuts, playlist editing and sorting, music source selection, and Google Drive profile sync.
+This release improves playback recovery, offline and local libraries, and importing music from links.
 
-[Download Jeem 0.7.3](https://github.com/Surse231/jeem/releases/tag/v0.7.3) · [Full changelog](CHANGELOG.md)
+[Download Jeem 0.7.4](https://github.com/Surse231/jeem/releases/tag/v0.7.4) · [Full changelog](CHANGELOG.md)
 
 ## Features
 

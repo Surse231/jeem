@@ -1115,3 +1115,225 @@ test('Catalog and DRM URLs (Deezer, Spotify, Apple, Yandex) never leak to yt-dlp
   const preloadBlock = extractBlock(appJs, '  async function preloadNextTrackStream(', '  function prefetchUpcomingQueueStreams()');
   assert.doesNotMatch(preloadBlock, /\/api\/search\?q=/, 'preloadNextTrackStream must not overwrite queued playlist tracks with unverified /api/search?limit=1 hits');
 });
+
+test('Entering mini-player or overlay from fullscreen lyrics closes #tv-karaoke cleanly and blocks reopening while mini', async () => {
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: (...c) => c.forEach((x) => set.add(x)),
+      remove: (...c) => c.forEach((x) => set.delete(x)),
+      contains: (c) => set.has(c),
+      toggle: (c, force) => {
+        const next = force === undefined ? !set.has(c) : Boolean(force);
+        if (next) set.add(c);
+        else set.delete(c);
+        return next;
+      }
+    };
+  };
+  const makeEl = (id, classes = []) => {
+    const node = {
+      id,
+      classList: makeClassList(classes),
+      style: { setProperty() {} },
+      dataset: {},
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      nextSibling: null,
+      isConnected: true,
+      scrollTop: 0,
+      textContent: '',
+      value: '0',
+      setAttribute() {},
+      getAttribute() { return ''; },
+      removeAttribute() {},
+      addEventListener() {},
+      querySelector() { return null; },
+      appendChild(child) {
+        if (child.parentNode && child.parentNode.children) {
+          child.parentNode.children = child.parentNode.children.filter((x) => x !== child);
+        }
+        child.parentElement = node;
+        child.parentNode = node;
+        node.children.push(child);
+        return child;
+      },
+      insertBefore(child) { return node.appendChild(child); }
+    };
+    return node;
+  };
+
+  const lyricsSection = makeEl('lyrics-section');
+  const lyricsContainer = makeEl('lyrics-container');
+  lyricsSection.appendChild(lyricsContainer);
+  const tvKaraoke = makeEl('tv-karaoke', ['hidden']);
+  const tvKaraokeContent = makeEl('tv-karaoke-content');
+  const btnPlaybarKaraoke = makeEl('btn-playbar-karaoke');
+  const btnMiniPlayer = makeEl('btn-mini-player');
+  const btnMiniOverlay = makeEl('btn-mini-overlay');
+  const btnMiniPin = makeEl('btn-mini-pin');
+  const btnMiniLyrics = makeEl('btn-mini-lyrics');
+  const body = makeEl('body');
+  const docEl = makeEl('html');
+  const byId = {
+    'tv-karaoke': tvKaraoke,
+    'tv-karaoke-content': tvKaraokeContent,
+    'btn-playbar-karaoke': btnPlaybarKaraoke,
+    'btn-mini-player': btnMiniPlayer,
+    'btn-mini-overlay': btnMiniOverlay,
+    'btn-mini-pin': btnMiniPin,
+    'btn-mini-lyrics': btnMiniLyrics
+  };
+
+  let backendMini = false;
+  let onMiniCb = null;
+  let closeTvkOptionsCalls = 0;
+  let ambientSyncCalls = 0;
+  let timerSeq = 0;
+  const timers = new Map();
+
+  const ctx = {
+    state: { isTvKaraokeOpen: false, isPlaying: false, isBuffering: false, currentTrack: null, forceSnapLyrics: false, forceLyricsScroll: false, lastActiveLyricIdx: -1 },
+    el: {
+      tvKaraoke,
+      tvKaraokeContent,
+      lyricsContainer,
+      btnPlaybarKaraoke,
+      nativeAudio: { paused: true, ended: false, currentTime: 0, duration: 0, addEventListener() {} },
+      viewSettings: makeEl('view-settings')
+    },
+    lyricsContainerParent: null,
+    lyricsContainerSibling: null,
+    lyricsRevealFrame: 0,
+    lyricsScrollRaf: 0,
+    tvIdleTimer: null,
+    tvkOutputInterval: null,
+    audioEngine: null,
+    document: {
+      body,
+      documentElement: docEl,
+      getElementById: (id) => byId[id] || null,
+      querySelector: (sel) => (sel === '.lyrics-section' ? lyricsSection : null)
+    },
+    localStorage: { getItem: () => null, setItem() {} },
+    innerWidth: 1280,
+    addEventListener() {},
+    setTimeout(fn) { const id = ++timerSeq; timers.set(id, fn); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval() { return 1; },
+    clearInterval() {},
+    requestAnimationFrame() { return 1; },
+    cancelAnimationFrame() {},
+    updateTvKaraokeMeta() {},
+    syncTvBanner() {},
+    syncTvLayout() {},
+    syncTvkAmbientBg() {},
+    syncTvkAmbientPlayback() { ambientSyncCalls++; },
+    applyTvk() {},
+    syncTvkUI() {},
+    resetTvIdleTimer() {},
+    resizeCanvases() {},
+    renderLyricsView() {},
+    renderMiniLyrics() {},
+    updateMiniLyricsHighlight() {},
+    updateLyricsPadding() {},
+    updateSyncedLyricsHighlight() {},
+    revealTvLyrics() {},
+    updatePlayPauseButton() {},
+    setPlayPauseState() {},
+    updateTvkOutput() {},
+    closeTvkOptions() { closeTvkOptionsCalls++; },
+    closeSettingsModal() {},
+    formatDuration: () => '0:00'
+  };
+  ctx.window = ctx;
+  ctx.window.electronAPI = {
+    toggleMiniWindow: async () => {
+      assert.equal(ctx.state.isTvKaraokeOpen, false, 'Lyrics page must already be closed before window shrinks into mini-player');
+      assert.equal(tvKaraoke.classList.contains('hidden'), true, '#tv-karaoke must be hidden immediately without .closing flash');
+      backendMini = !backendMini;
+      if (onMiniCb) onMiniCb(backendMini);
+      return backendMini;
+    },
+    onMiniModeChanged: (cb) => { onMiniCb = cb; },
+    onMiniOverlayChanged: () => {},
+    getMiniState: async () => ({ mini: backendMini, pinned: false, overlay: false }),
+    setMiniOverlay: async (on) => Boolean(on)
+  };
+
+  const tvkBlock = extractBlock(appJs, '  let tvKaraokeCloseTimer = null;', '  window.openTvKaraoke = openTvKaraoke;');
+  const miniBlock = extractBlock(appJs, '  let miniModeState = null;', '  window.toggleMiniOverlay = toggleMiniOverlay;');
+  vm.runInNewContext(`${tvkBlock}\n${miniBlock}`, ctx);
+
+  // 1. Open fullscreen lyrics page
+  ctx.openTvKaraoke();
+  assert.equal(ctx.state.isTvKaraokeOpen, true);
+  assert.equal(tvKaraoke.classList.contains('hidden'), false);
+  assert.equal(lyricsContainer.parentElement, tvKaraokeContent);
+  assert.equal(btnPlaybarKaraoke.classList.contains('active'), true);
+
+  // 2. Click mini-player from lyrics page
+  await ctx.toggleMiniWindow();
+  assert.equal(body.classList.contains('mini'), true);
+  assert.equal(ctx.state.isTvKaraokeOpen, false);
+  assert.equal(tvKaraoke.classList.contains('hidden'), true);
+  assert.equal(tvKaraoke.classList.contains('closing'), false);
+  assert.equal(btnPlaybarKaraoke.classList.contains('active'), false);
+  assert.equal(lyricsContainer.parentElement, lyricsSection, 'Lyrics container must be restored to .lyrics-section');
+  assert.ok(closeTvkOptionsCalls >= 1);
+  assert.ok(ambientSyncCalls >= 1);
+
+  // 3. Attempting to open fullscreen lyrics while in mini mode is blocked
+  ctx.openTvKaraoke();
+  assert.equal(ctx.state.isTvKaraokeOpen, false);
+  assert.equal(tvKaraoke.classList.contains('hidden'), true);
+
+  // 4. Exit mini-player, reopen lyrics page, then enter mini via backend event (e.g. tray / overlay shortcut)
+  await ctx.toggleMiniWindow();
+  assert.equal(body.classList.contains('mini'), false);
+  ctx.openTvKaraoke();
+  assert.equal(ctx.state.isTvKaraokeOpen, true);
+  onMiniCb(true);
+  assert.equal(body.classList.contains('mini'), true);
+  assert.equal(ctx.state.isTvKaraokeOpen, false);
+  assert.equal(tvKaraoke.classList.contains('hidden'), true);
+  assert.equal(lyricsContainer.parentElement, lyricsSection);
+
+  // 5. Reopening within 320ms of animated close cancels pending hide timeout
+  onMiniCb(false);
+  ctx.openTvKaraoke();
+  ctx.closeTvKaraoke();
+  assert.equal(tvKaraoke.classList.contains('closing'), true);
+  ctx.openTvKaraoke();
+  for (const fn of [...timers.values()]) fn();
+  assert.equal(ctx.state.isTvKaraokeOpen, true);
+  assert.equal(tvKaraoke.classList.contains('hidden'), false);
+
+  // 6. CSS safeguards in styles.css
+  assert.match(stylesCss, /body\.mini\s+\.tv-karaoke,\s*\r?\nbody\.mini\s+\.tv-karaoke\.closing\s*\{\s*\r?\n\s*display:\s*none\s*!important;/, 'body.mini must hide .tv-karaoke and .tv-karaoke.closing');
+  assert.match(stylesCss, /body:not\(\.mini\):has\(#tv-karaoke:not\(\.hidden\)\)\s+\.titlebar/, 'TV karaoke titlebar color override must not apply in body.mini');
+});
+
+test('Playlist import tab in #create-playlist-modal includes an always-visible Cancel button that closes the modal', () => {
+  const importPane = extractBlock(indexHtml, '<div id="cpm-pane-import" class="hidden">', '<input type="file" id="json-playlist-file-input"');
+  assert.match(importPane, /<div class="cpm-import-list">[\s\S]*id="btn-cpm-json"[\s\S]*<\/div>\s*<div class="dialog-actions">[\s\S]*id="btn-cancel-import-playlist"[\s\S]*<span data-i18n>Cancel<\/span>/, 'Import pane must wrap services in .cpm-import-list with a Cancel button in .dialog-actions below it');
+  assert.match(stylesCss, /\.cpm-import-list\s*\{[^}]*max-height:\s*320px;[^}]*overflow-y:\s*auto;/, 'Service list must scroll independently so the Cancel button stays visible');
+
+  let clickHandler = null;
+  let closedModal = null;
+  const modalNode = { id: 'create-playlist-modal' };
+  const cancelBtn = { addEventListener: (ev, fn) => { if (ev === 'click') clickHandler = fn; } };
+  const env = {
+    pendingNewPlaylistTracks: [{ id: 't1' }],
+    el: { createPlaylistModal: modalNode, btnCancelNewPlaylist: null },
+    document: { getElementById: (id) => (id === 'btn-cancel-import-playlist' ? cancelBtn : null) },
+    closeModal: (m) => { closedModal = m; }
+  };
+  const cancelBlock = extractBlock(appJs, '  const btnCancelImportPlaylist = document.getElementById(\'btn-cancel-import-playlist\');', '  if (el.btnConfirmNewPlaylist)');
+  vm.runInNewContext(cancelBlock, env);
+  assert.equal(typeof clickHandler, 'function', 'Cancel button click handler must be registered');
+  clickHandler();
+  assert.equal(closedModal, modalNode, 'Clicking Cancel in import tab must close #create-playlist-modal');
+  assert.equal(env.pendingNewPlaylistTracks, null, 'Clicking Cancel must clear pendingNewPlaylistTracks');
+});

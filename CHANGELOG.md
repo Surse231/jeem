@@ -1,3 +1,11 @@
+# Jeem 0.7.4
+
+- Improved recovery from playback errors and queue handling.
+- Improved offline downloads and local library scanning.
+- Improved music import from links and filtering in collections.
+
+---
+
 # Jeem 0.7.3
 
 - Added a sleep timer with gradual fade-out and improved playback, volume, and shortcut controls.

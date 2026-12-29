@@ -63,14 +63,14 @@ function fixture(initial = {}) {
           pendingResolve.push(res);
         });
       }
-      return Promise.resolve({ ok: true });
+      return Promise.resolve({ ok: true, json: async () => ({success:true,downloaded:true}) });
     },
     setTimeout: fn => { fn(); return 0; },
     Promise,
     encodeURIComponent,
   };
   const api = vm.runInNewContext(
-    snippet + '\n({ isOfflineSaveEnabled, syncOfflineSaveUI, setOfflineSaveEnabled, offlineSaveTrack, getChain: () => offlineSaveChain })',
+    snippet + '\n({ isOfflineSaveEnabled, syncOfflineSaveUI, setOfflineSaveEnabled, offlineSaveTrack, waitForOfflineFile, getChain: () => offlineSaveChain })',
     ctx
   );
   return {
@@ -81,17 +81,47 @@ function fixture(initial = {}) {
     btn,
     errors,
     desktop: ctx.window.electronAPI,
+    ctx,
     pauseFetches() { pendingResolve = []; },
     flushFetches() {
       const list = pendingResolve || [];
       pendingResolve = null;
-      list.forEach(r => r({ ok: true }));
+      list.forEach(r => r({ ok: true, json:async()=>({success:true,downloaded:true}) }));
     },
   };
 }
 
 const sampleTrack = { id: 'abc12345678', title: 'Test Song', artist: 'Test Artist', duration: 180, platform: 'youtube' };
 
+test('Offline save waits for the real file and refreshes exactly once after completion', async () => {
+  const { api, ctx, errors } = fixture();
+  const calls = [];
+  const responses = [{success:true,downloading:true,cleanId:'real-key'}, {downloading:true}, {cached:true}];
+  let refreshed = 0;
+  ctx.fetch = async url => {
+    calls.push(url);
+    return {ok:true,json:async()=>responses.shift()};
+  };
+  ctx.refreshOfflineStorage = () => { refreshed++; };
+  api.offlineSaveTrack(sampleTrack);
+  await api.getChain();
+  assert.deepEqual(calls.slice(1), ['/api/check-cache?id=real-key','/api/check-cache?id=real-key']);
+  assert.equal(refreshed,1);
+  assert.equal(errors.length,0);
+});
+
+test('A failed or timed out offline job cannot report a completed download', async () => {
+  const { api, ctx, errors } = fixture();
+  await assert.rejects(api.waitForOfflineFile('item',0), /longer than expected/);
+  ctx.fetch = async () => ({ok:true,json:async()=>({cached:false,downloading:false})});
+  await assert.rejects(api.waitForOfflineFile('item'), /Download failed/);
+  ctx.fetch = async () => ({ok:true,json:async()=>({success:false})});
+  api.offlineSaveTrack(sampleTrack);
+  api.offlineSaveTrack(sampleTrack);
+  await api.getChain();
+  assert.equal(errors.length,1);
+  assert.equal(errors[0].level,'warning');
+});
 test('Offline saving returns to the previous setting if the desktop write fails', async () => {
   for (const fail of [() => ({ saved: false }), () => null, () => Promise.reject(Error('offline'))]) {
     const { api, storage, btn, desktop, errors } = fixture();

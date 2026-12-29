@@ -89,6 +89,7 @@ pub struct Ctx {
     pub google: Mutex<google::Pending>,
     pub gsync: Mutex<google::Pending>,
     pub allowed_files: Mutex<HashMap<String, PathBuf>>,
+    pub allowed_files_read_only: bool,
 }
 
 pub fn default_download_dir(ctx: &Ctx) -> PathBuf {
@@ -269,6 +270,7 @@ pub fn run() {
             };
             let port = listener.local_addr()?.port();
             let cache_index = cache::load_index(&data_dir.join("cache"));
+            let allowed_files = local::load_allowed_files(&data_dir);
             let ctx = Arc::new(Ctx {
                 app: app.handle().clone(),
                 client: net::HttpClient::new()?,
@@ -318,7 +320,8 @@ pub fn run() {
                 spotify: Mutex::new(spotify::Auth::default()),
                 google: Mutex::new(google::Pending::default()),
                 gsync: Mutex::new(google::Pending::default()),
-                allowed_files: Mutex::new(local::load_allowed_files(&data_dir)),
+                allowed_files_read_only: allowed_files.is_err(),
+                allowed_files: Mutex::new(allowed_files.unwrap_or_default()),
             });
             // Migrate legacy credentials once, after single-instance ownership is established.
             shell::set_many(&ctx, []);

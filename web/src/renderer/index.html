@@ -392,12 +392,12 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         </div>
         <div class="fav-filter-row" id="favorites-filter-row">
           <div class="fav-filter-chips">
-            <button type="button" class="search-chip active" data-fav-filter="all" data-i18n>All</button>
-            <button type="button" class="search-chip" data-fav-filter="downloaded" data-i18n>Downloaded</button>
-            <button type="button" class="search-chip" data-fav-filter="local" data-i18n>My files</button>
+            <button type="button" class="search-chip active" data-fav-filter="all" aria-pressed="true" data-i18n>All</button>
+            <button type="button" class="search-chip" data-fav-filter="downloaded" aria-pressed="false" data-i18n>Downloaded</button>
+            <button type="button" class="search-chip" data-fav-filter="local" aria-pressed="false" data-i18n>My files</button>
           </div>
           <div class="fav-filter-add">
-            <button class="btn-outline-pill" id="btn-fav-add" type="button" style="height:34px;padding:0 14px;font-size:12.5px;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg><span data-i18n>Add music</span></button>
+            <button class="btn-outline-pill" id="btn-fav-add" aria-controls="fav-add-menu" aria-expanded="false" type="button" style="height:34px;padding:0 14px;font-size:12.5px;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg><span data-i18n>Add music</span></button>
             <div class="fav-add-menu" id="fav-add-menu">
               <button type="button" id="btn-fav-add-files" data-i18n>Choose files</button>
               <button type="button" id="btn-fav-add-folder" data-i18n>Choose folder</button>
@@ -2605,7 +2605,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                   </div>
                   <div style="display: flex; flex-direction: column;">
                     <span class="setting-name">Jeem</span>
-                    <span id="about-version" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Version 0.7.3</span>
+                    <span id="about-version" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Version 0.7.4</span>
                   </div>
                 </div>
                 <button type="button" class="btn-pill-primary" id="btn-check-updates" style="padding: 6px 14px; font-size: calc(12px * var(--font-scale, 1));">Check for updates</button>
@@ -2645,7 +2645,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
               </svg>
               Jeem
             </span>
-            <span class="settings-version-tag">v0.7.3</span>
+            <span class="settings-version-tag">v0.7.4</span>
           </div>
             </div>
           </div>
@@ -3349,6 +3349,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         </div>
       </div>
       <div id="cpm-pane-import" class="hidden">
+        <div class="cpm-import-list">
         <button type="button" class="cpm-service-row" id="btn-cpm-spotify">
           <div style="display: flex; align-items: center; gap: 12px;">
             <img src="../../assets/services/spotify.svg" width="24" height="24" alt="" />
@@ -3423,6 +3424,13 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
           </div>
           <span class="cpm-chevron" aria-hidden="true">›</span>
         </button>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" class="btn-outline-pill" id="btn-cancel-import-playlist" style="display: inline-flex; align-items: center; gap: 6px;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            <span data-i18n>Cancel</span>
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -3727,10 +3735,14 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
   <div class="modal-backdrop hidden" id="clear-offline-modal" role="dialog" aria-modal="true">
     <div class="dialog-card">
       <h3>Clear offline library</h3>
-      <p style="margin: 0 0 16px; color: var(--md-sys-color-on-surface-variant); font-size: calc(14px * var(--font-scale, 1));">Delete all cached tracks from offline storage? They will need to be downloaded again when played.</p>
+      <p style="margin: 0 0 16px; color: var(--md-sys-color-on-surface-variant); font-size: calc(14px * var(--font-scale, 1));" data-i18n>Remove downloaded music from this device? Your playlists, local files and podcasts will stay.</p>
+      <label style="display:flex;align-items:center;gap:10px;margin-bottom:16px;cursor:pointer">
+        <input type="checkbox" class="m3-checkbox" id="clear-offline-tiktok" autocomplete="off">
+        <span data-i18n>Also delete imported TikTok audio. You may need the original links to restore it.</span>
+      </label>
       <div class="dialog-actions">
         <button type="button" class="btn-outline-pill" id="btn-cancel-clear-offline">Cancel</button>
-        <button type="button" class="btn-pill-primary" id="btn-confirm-clear-offline">Delete all</button>
+        <button type="button" class="btn-pill-primary" id="btn-confirm-clear-offline" data-i18n>Clear downloads</button>
       </div>
     </div>
   </div>
@@ -4005,7 +4017,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     <div class="ota-update-sheet" id="update-sheet-card">
       <div class="ota-update-time" id="update-release-time">Just now</div>
       <div class="ota-update-top-row">
-        <span class="ota-update-version" id="update-version-badge">v0.7.3</span>
+        <span class="ota-update-version" id="update-version-badge">v0.7.4</span>
         <div class="ota-update-actions">
           <button class="ota-btn-update" id="btn-update-now" type="button" data-i18n>Update</button>
           <button class="ota-btn-ignore" id="btn-update-later" type="button" data-i18n>Ignore</button>
@@ -4410,7 +4422,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     </div>
     <div id="css-editor-host" class="css-editor-host"></div>
   </div>
-  <div class="modal-backdrop hidden" id="offline-mode-modal" role="dialog" aria-modal="true"><div class="dialog-card" style="max-width:380px;text-align:center;align-items:center;gap:14px;"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg><p style="margin:0;font-size:15px;font-weight:600;line-height:1.45;color:var(--md-sys-color-on-surface);" data-i18n>You are in offline mode because there is no WiFi connection.</p><div class="dialog-actions" style="justify-content:center;width:100%;gap:10px;"><button type="button" class="btn-outline-pill" id="btn-offline-ok" style="flex:1;justify-content:center;" data-i18n>OK</button><button type="button" class="btn-pill-primary" id="btn-offline-retry" style="flex:1;justify-content:center;" data-i18n>Retry</button></div></div></div>
+  <div class="modal-backdrop hidden" id="offline-mode-modal" role="dialog" aria-modal="true"><div class="dialog-card" style="max-width:380px;text-align:center;align-items:center;gap:14px;"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg><p style="margin:0;font-size:15px;font-weight:600;line-height:1.45;color:var(--md-sys-color-on-surface);" data-i18n>Jeem is offline. You can still listen to local and downloaded music.</p><div class="dialog-actions" style="justify-content:center;width:100%;gap:10px;"><button type="button" class="btn-outline-pill" id="btn-offline-ok" style="flex:1;justify-content:center;" data-i18n>My files</button><button type="button" class="btn-pill-primary" id="btn-offline-retry" style="flex:1;justify-content:center;" data-i18n>Retry</button></div></div></div>
 
   <script src="../../assets/hls.min.js"></script>
   <script src="audio.js"></script>

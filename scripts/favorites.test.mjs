@@ -126,9 +126,10 @@ test('Favorites recommendations send rich payload, retry after empty failures, a
   };
 
   const ctx = vm.runInNewContext(
-    recsSlice + '\n({ loadFavoritesRecommendations, pickCollectionRecSeeds, filterCollectionRecCandidates, getCached: () => favoritesRecsCached })',
+    recsSlice + '\n({ loadFavoritesRecommendations, pickCollectionRecSeeds, filterCollectionRecCandidates, getCached: () => favoritesRecsCached, setFilter: value => { favFilter = value; } })',
     {
       state,
+      favFilter: 'all',
       console,
       localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) },
       JeemUI: { tr: (ru) => ru },
@@ -176,6 +177,14 @@ test('Favorites recommendations send rich payload, retry after empty failures, a
     }
   );
 
+  for (const filter of ['local', 'downloaded']) {
+    ctx.setFilter(filter);
+    await ctx.loadFavoritesRecommendations();
+    assert.equal(calls.length, 0);
+    assert.equal(sec.classList.contains('hidden'), true);
+  }
+  ctx.setFilter('all');
+
   // 1) Initial failure does NOT cache [] permanently and keeps section + retry fallback visible
   await ctx.loadFavoritesRecommendations(false);
   assert.equal(calls.length, 1);
@@ -220,4 +229,14 @@ test('Favorites recommendations send rich payload, retry after empty failures, a
   await ctx.loadFavoritesRecommendations(true);
   assert.equal(listEl.querySelectorAll('.track-row').length, 1);
   assert.equal(ctx.getCached()[0].id, 'rec_3333333');
+
+  let resolve;
+  nextResponse = () => new Promise(done => { resolve = done; });
+  const loading = ctx.loadFavoritesRecommendations(true);
+  ctx.setFilter('local');
+  await ctx.loadFavoritesRecommendations();
+  resolve({ success: true, tracks: [{ id: 'rec_4444444', artist: 'Late', title: 'Response' }] });
+  await loading;
+  assert.equal(sec.classList.contains('hidden'), true);
+  assert.equal(refreshBtn.disabled, false);
 });
